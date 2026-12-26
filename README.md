@@ -22,6 +22,13 @@ Connect any MCP client directly to OnceRail's hosted Streamable HTTP endpoint:
 - **Auth:** `Authorization: Bearer <agent_key>`
 - **Manifest:** [`https://oncerail.com/.well-known/mcp.json`](https://oncerail.com/.well-known/mcp.json)
 
+## Examples
+
+| Example | Path | Description |
+| --- | --- | --- |
+| LangGraph refund agent (Python) | [`examples/langgraph-refund-agent`](examples/langgraph-refund-agent) | `safe_stripe_refund` tool guard on the Python SDK: proceed, duplicate retry, approval pause with `interrupt()`, then `resume_after_approval` claims, refunds, and commits |
+| OpenAI Agents SDK (TypeScript / Node) | [`examples/openai-agents-sdk`](examples/openai-agents-sdk) | `issue_stripe_refund` `tool()` wrapper on `@oncerail/sdk`, plain ESM for Node 20 with no npm installs, plus `resumeAfterApproval` |
+
 ## n8n template
 
 - [`templates/n8n-stripe-refund-guardrail.json`](templates/n8n-stripe-refund-guardrail.json): importable n8n workflow (Workflows → Import from File) that checks a Stripe refund with OnceRail before calling Stripe, returns the original receipt on `duplicate`, waits for human approval and claims the single-use commit token on `awaiting_approval`, and stops on `denied`. Setup notes: [`templates/README.md`](templates/README.md).
