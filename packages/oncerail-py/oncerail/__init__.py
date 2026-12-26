@@ -1,5 +1,13 @@
 """OnceRail: action ledger for AI agents."""
-from .client import DEFAULT_BASE_URL, AsyncOnceRailClient, OnceRail, OnceRailClient, OnceRailError
+from .client import (
+    DEFAULT_BASE_URL,
+    DEFAULT_TIMEOUT_SECONDS,
+    AsyncOnceRailClient,
+    OnceRail,
+    OnceRailClient,
+    OnceRailError,
+    OnceRailUnavailableError,
+)
 
 __version__ = "0.1.0"
 __all__ = [
@@ -8,5 +16,7 @@ __all__ = [
     "AsyncOnceRailClient",
     "OnceRailError",
     "DEFAULT_BASE_URL",
+    "DEFAULT_TIMEOUT_SECONDS",
+    "OnceRailUnavailableError",
     "__version__",
 ]

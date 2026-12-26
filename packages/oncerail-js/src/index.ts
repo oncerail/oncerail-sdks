@@ -51,15 +51,41 @@ export interface CheckInput {
   metadata?: Metadata;
   /** Optional. If sent, it must match the workspace bound to the API key. */
   workspaceId?: string;
+  /** Optional per-call mode. Overrides the client mode. Sent as "mode" in the JSON body when set. */
+  mode?: PolicyMode;
 }
 
-export type CheckStatus = "proceed" | "duplicate" | "awaiting_approval" | "denied";
+export type CheckStatus = "proceed" | "duplicate" | "awaiting_approval" | "denied" | "shadow_allowed";
 
-interface CheckResponseBase {
+/** Policy evaluation mode. "shadow" records what policy would decide without blocking the side effect. */
+export type PolicyMode = "enforce" | "shadow";
+
+/** What the client does when the ledger is unreachable (network timeout, connection error, or HTTP 5xx). */
+export type UnavailableBehavior = "fail_closed" | "fail_open";
+
+/** Default per-request timeout budget in ms. */
+export const DEFAULT_TIMEOUT_MS = 5000;
+
+interface ReceiptLink {
+  /** Shareable, tamper-evident receipt URL, when the API returns one. */
+  receipt_url?: string;
+  /** Camel-case alias of receipt_url, added by the SDK when the API returns receipt_url. */
+  receiptUrl?: string;
+}
+
+interface CheckResponseBase extends ReceiptLink {
   action_id: string;
   payload_hash: string;
   policy_reason?: string;
   dropped_metadata_keys?: string[];
+  /** true when the check ran in shadow mode. */
+  shadow?: boolean;
+  /** Mode the server evaluated, when reported. */
+  mode?: PolicyMode;
+  /** Policy decision recorded by the server, e.g. "shadow_allowed". */
+  decision?: string;
+  /** What policy would have returned in enforce mode, when the server reports it in shadow mode. */
+  would_be_status?: string;
 }
 
 export interface ProceedResponse extends CheckResponseBase {
@@ -91,11 +117,41 @@ export interface DeniedResponse extends CheckResponseBase {
   status: "denied";
 }
 
+/**
+ * Returned when a shadow-mode check is allowed to run. Shadow mode never blocks:
+ * the server records the decision it would have made and lets the side effect proceed.
+ */
+export interface ShadowAllowedResponse extends CheckResponseBase {
+  status: "shadow_allowed";
+  shadow?: boolean;
+  commit_token?: string;
+}
+
+/**
+ * Returned by check only when onUnavailable is "fail_open" and the ledger could not be reached:
+ * network timeout, connection error, or HTTP 5xx. Auth, policy, payload-hash and duplicate
+ * rejections (401, 403, 409, other 4xx) are never bypassed.
+ */
+export interface BypassedFailOpenResponse extends ReceiptLink {
+  status: "bypassed_fail_open";
+  bypassed: true;
+  reason: string;
+  /** HTTP status when the ledger answered with 5xx. */
+  http_status?: number;
+}
+
 export type CheckResponse =
   | ProceedResponse
   | DuplicateResponse
   | AwaitingApprovalResponse
-  | DeniedResponse;
+  | DeniedResponse
+  | ShadowAllowedResponse;
+
+export type CheckResult = CheckResponse | BypassedFailOpenResponse;
+
+export function isBypassedFailOpen(value: unknown): value is BypassedFailOpenResponse {
+  return !!value && typeof value === "object" && (value as { status?: unknown }).status === "bypassed_fail_open";
+}
 
 export interface CommitInput {
   commitToken: string;
@@ -134,7 +190,7 @@ export interface DecisionResponse {
 }
 
 /** POST /v1/actions/{id}/claim — single-use commit token issued to the agent after human approval. */
-export interface ClaimResponse {
+export interface ClaimResponse extends ReceiptLink {
   action_id: string;
   status: "proceed";
   /** Single-use token required by commit. */
@@ -143,7 +199,7 @@ export interface ClaimResponse {
   expires_at?: string | null;
 }
 
-export interface Action {
+export interface Action extends ReceiptLink {
   action_id: string;
   workspace_id?: string;
   idempotency_key?: string;
@@ -214,8 +270,18 @@ export interface OnceRailOptions {
   workspaceId?: string;
   /** Custom fetch (defaults to globalThis.fetch). */
   fetch?: FetchLike;
-  /** Per-request timeout in ms. Default 30000. */
+  /** Per-request timeout budget in ms. Default 5000. */
   timeoutMs?: number;
+  /**
+   * "fail_closed" (default): throw on network timeout, connection error, or HTTP 5xx. Safe for Stripe refunds and payments.
+   * "fail_open": on network timeout, connection error, or HTTP 5xx from check only, log a warning and return
+   * { status: "bypassed_fail_open", bypassed: true, reason }. 401, 403, 409 and other 4xx always throw.
+   */
+  onUnavailable?: UnavailableBehavior;
+  /** Default policy mode for check and runOnce. Per-call mode overrides it. Not sent unless set. */
+  mode?: PolicyMode;
+  /** Called with the warning message when a check is bypassed in fail_open mode. Defaults to console.warn. */
+  onWarning?: (message: string) => void;
   /** Extra headers. */
   headers?: Record<string, string>;
 }
@@ -246,11 +312,13 @@ export interface RunOnceReceipt {
 }
 
 export interface RunOnceContext {
-  actionId: string;
-  commitToken: string;
-  payloadHash: string;
+  /** null when the side effect runs without a ledger lock (fail_open bypass). */
+  actionId: string | null;
+  /** null when the side effect runs without a ledger lock (shadow without commit token, or fail_open bypass). */
+  commitToken: string | null;
+  payloadHash: string | null;
   /** The check, claim, or approval result that unlocked execution. */
-  check: CheckResponse | ClaimResponse | DecisionResponse | ActionWithAudit;
+  check: CheckResult | ClaimResponse | DecisionResponse | ActionWithAudit;
 }
 
 export type RunOnceFn<T> = (
@@ -278,21 +346,32 @@ export interface RunOnceOptions {
   commitFailureOnError?: boolean | ((error: unknown) => string);
   /** Extract the provider receipt id from the callback result. Defaults to providerReceiptId, then id. */
   receiptId?: (result: unknown) => string | undefined;
+  /** Optional per-call mode for the check. Overrides the client mode. */
+  mode?: PolicyMode;
 }
 
-export interface RunOnceExecuted<T> {
+export interface RunOnceExecuted<T> extends ReceiptLink {
   status: "executed";
   executed: true;
-  actionId: string;
-  payloadHash: string;
+  /** null when the side effect ran without a ledger lock (shadow mode without a commit token, or fail_open bypass). */
+  actionId: string | null;
+  payloadHash: string | null;
+  /** true when the check ran in shadow mode. */
+  shadow?: boolean;
+  /** true when the ledger was unreachable and onUnavailable "fail_open" let the side effect run unrecorded. */
+  bypassed?: boolean;
+  reason?: string;
+  /** The check result, present for shadow and bypassed executions. */
+  check?: CheckResult;
   result: T;
-  providerReceiptId: string;
-  commit: Action;
+  providerReceiptId: string | null;
+  /** null when nothing was committed (shadow mode without a commit token, or fail_open bypass). */
+  commit: Action | null;
   /** Present when the commit outcome was "succeeded". */
   rollbackToken: string | null;
 }
 
-export interface RunOnceSkipped {
+export interface RunOnceSkipped extends ReceiptLink {
   status: "duplicate" | "awaiting_approval" | "denied" | "rejected" | "approval_timeout" | "approved_commit_token_required";
   executed: false;
   actionId: string;
@@ -331,8 +410,11 @@ export class OnceRail {
   readonly workspaceId: string | undefined;
   private readonly apiKey: string;
   private readonly fetchImpl: FetchLike;
-  private readonly timeoutMs: number;
   private readonly extraHeaders: Record<string, string>;
+  readonly onUnavailable: UnavailableBehavior;
+  readonly mode: PolicyMode | undefined;
+  readonly timeoutMs: number;
+  private readonly onWarning: (message: string) => void;
 
   constructor(options: OnceRailOptions | string = {}) {
     const opts: OnceRailOptions = typeof options === "string" ? { apiKey: options } : options;
@@ -346,7 +428,18 @@ export class OnceRail {
     this.baseUrl = assertSecureBaseUrl(opts.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, "");
     this.workspaceId = opts.workspaceId;
     this.fetchImpl = f;
-    this.timeoutMs = opts.timeoutMs ?? 30000;
+    const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    if (typeof timeoutMs !== "number" || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+      throw new Error(`OnceRail: timeoutMs must be a positive number of milliseconds, got ${JSON.stringify(opts.timeoutMs)}.`);
+    }
+    this.timeoutMs = timeoutMs;
+    const onUnavailable = opts.onUnavailable ?? "fail_closed";
+    if (onUnavailable !== "fail_closed" && onUnavailable !== "fail_open") {
+      throw new Error(`OnceRail: onUnavailable must be "fail_closed" or "fail_open", got ${JSON.stringify(opts.onUnavailable)}.`);
+    }
+    this.onUnavailable = onUnavailable;
+    this.mode = assertMode(opts.mode, "mode");
+    this.onWarning = opts.onWarning ?? ((message) => console.warn(message));
     this.extraHeaders = opts.headers ?? {};
   }
 
@@ -367,17 +460,33 @@ export class OnceRail {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     let res: Response;
+    let text: string;
     try {
-      res = await this.fetchImpl(this.baseUrl + path, {
-        method,
-        headers,
-        body: body === undefined ? undefined : JSON.stringify(body),
-        signal: controller.signal,
-      });
+      try {
+        res = await this.fetchImpl(this.baseUrl + path, {
+          method,
+          headers,
+          body: body === undefined ? undefined : JSON.stringify(body),
+          signal: controller.signal,
+        });
+      } catch (error) {
+        if (controller.signal.aborted) {
+          throw new OnceRailUnavailableError(`OnceRail request timed out after ${this.timeoutMs} ms`, "timeout", undefined, error);
+        }
+        const detail = error instanceof Error ? error.message : String(error);
+        throw new OnceRailUnavailableError(`OnceRail connection error: ${detail}`, "connection_error", undefined, error);
+      }
+      try {
+        text = await res.text();
+      } catch (error) {
+        if (controller.signal.aborted) {
+          throw new OnceRailUnavailableError(`OnceRail request timed out after ${this.timeoutMs} ms`, "timeout", undefined, error);
+        }
+        throw new OnceRailUnavailableError("OnceRail connection error while reading the response", "connection_error", undefined, error);
+      }
     } finally {
       clearTimeout(timer);
     }
-    const text = await res.text();
     let data: unknown = null;
     if (text) {
       try {
@@ -391,13 +500,17 @@ export class OnceRail {
         data && typeof data === "object" && typeof (data as { message?: unknown }).message === "string"
           ? (data as { message: string }).message
           : `OnceRail request failed with HTTP ${res.status}`;
-      throw new OnceRailError(msg, res.status, data, res.headers.get("x-request-id") ?? undefined);
+      const requestId = res.headers.get("x-request-id") ?? undefined;
+      if (res.status >= 500) {
+        throw new OnceRailUnavailableError(msg, "http_5xx", res.status, data, requestId);
+      }
+      throw new OnceRailError(msg, res.status, data, requestId);
     }
-    return data as T;
+    return withReceiptAlias(data) as T;
   }
 
   /** POST /v1/actions/check — lock an idempotency key and evaluate policy. */
-  check(input: CheckInput): Promise<CheckResponse> {
+  async check(input: CheckInput): Promise<CheckResult> {
     const body = stripUndefined({
       idempotency_key: input.idempotencyKey,
       agent_id: input.agentId,
@@ -408,8 +521,23 @@ export class OnceRail {
       payload: input.payload,
       metadata: input.metadata,
       workspace_id: input.workspaceId,
+      mode: assertMode(input.mode, "mode") ?? this.mode,
     });
-    return this.request<CheckResponse>("POST", "/v1/actions/check", body);
+    try {
+      return await this.request<CheckResponse>("POST", "/v1/actions/check", body);
+    } catch (error) {
+      if (this.onUnavailable === "fail_open" && error instanceof OnceRailUnavailableError) {
+        const bypass: BypassedFailOpenResponse = {
+          status: "bypassed_fail_open",
+          bypassed: true,
+          reason: error.reason === "http_5xx" ? `http_${error.status}: ${error.message}` : `${error.reason}: ${error.message}`,
+        };
+        if (error.reason === "http_5xx") bypass.http_status = error.status;
+        this.onWarning(`OnceRail: ledger unavailable (${bypass.reason}); onUnavailable is "fail_open", so the check was bypassed and the action is not recorded.`);
+        return bypass;
+      }
+      throw error;
+    }
   }
 
   /** POST /v1/actions/{id}/commit — store the provider receipt and burn the single-use commit token. */
@@ -521,10 +649,37 @@ export class OnceRail {
    * held and a retry comes back as a duplicate instead of executing the side effect again.
    */
   async runOnce<T = unknown>(input: CheckInput, fn: RunOnceFn<T>, options: RunOnceOptions = {}): Promise<RunOnceResult<T>> {
-    const check = await this.check(input);
+    const mode = assertMode(options.mode, "mode") ?? input.mode;
+    const check = await this.check(mode !== undefined ? { ...input, mode } : input);
+
+    if (isBypassedFailOpen(check)) {
+      // fail_open: the ledger is unreachable, so run the side effect without a lock or commit.
+      const result = await fn({ actionId: null, commitToken: null, payloadHash: null, check });
+      return {
+        status: "executed",
+        executed: true,
+        bypassed: true,
+        actionId: null,
+        payloadHash: null,
+        result: result as T,
+        providerReceiptId: extractReceipt(result, options.receiptId)?.providerReceiptId ?? null,
+        commit: null,
+        rollbackToken: null,
+        check,
+        reason: check.reason,
+      };
+    }
+
+    if (isShadowResult(check, mode ?? this.mode)) {
+      return this.executeShadow(check, fn, options);
+    }
 
     if (check.status === "proceed") {
       return this.execute(check.action_id, check.commit_token, check.payload_hash, check, fn, options);
+    }
+
+    if (check.status === "shadow_allowed") {
+      return this.executeShadow(check, fn, options);
     }
 
     if (check.status === "denied") {
@@ -657,6 +812,40 @@ export class OnceRail {
     );
   }
 
+  /**
+   * Shadow mode never blocks the side effect. With a commit_token the action is committed as usual;
+   * without one the callback runs and nothing is committed.
+   */
+  private async executeShadow<T>(
+    check: CheckResponse,
+    fn: RunOnceFn<T>,
+    options: RunOnceOptions,
+  ): Promise<RunOnceExecuted<T>> {
+    const c = check as CheckResponse & { commit_token?: string };
+    if (typeof c.commit_token === "string" && c.commit_token) {
+      const executed = await this.execute(c.action_id, c.commit_token, c.payload_hash, check, fn, options);
+      return { ...executed, shadow: true, check };
+    }
+    const result = await fn({ actionId: c.action_id ?? null, commitToken: null, payloadHash: c.payload_hash ?? null, check });
+    const out: RunOnceExecuted<T> = {
+      status: "executed",
+      executed: true,
+      shadow: true,
+      actionId: c.action_id ?? null,
+      payloadHash: c.payload_hash ?? null,
+      result: result as T,
+      providerReceiptId: extractReceipt(result, options.receiptId)?.providerReceiptId ?? null,
+      commit: null,
+      rollbackToken: null,
+      check,
+    };
+    if (c.receipt_url) {
+      out.receipt_url = c.receipt_url;
+      out.receiptUrl = c.receipt_url;
+    }
+    return out;
+  }
+
   private async execute<T>(
     actionId: string,
     commitToken: string,
@@ -701,7 +890,7 @@ export class OnceRail {
       rollbackUrl: receipt.rollbackUrl,
       rollbackPayload: receipt.rollbackPayload,
     });
-    return {
+    const executed: RunOnceExecuted<T> = {
       status: "executed",
       executed: true,
       actionId,
@@ -709,8 +898,14 @@ export class OnceRail {
       result: result as T,
       providerReceiptId: receipt.providerReceiptId,
       commit,
-      rollbackToken: commit.rollback_token ?? null,
+      rollbackToken: commit?.rollback_token ?? null,
     };
+    const link = commit?.receipt_url ?? (check as ReceiptLink | undefined)?.receipt_url;
+    if (link) {
+      executed.receipt_url = link;
+      executed.receiptUrl = link;
+    }
+    return executed;
   }
 }
 
@@ -740,3 +935,41 @@ function extractReceipt(result: unknown, custom?: (r: unknown) => string | undef
 }
 
 export default OnceRail;
+
+function assertMode(mode: unknown, label: string): PolicyMode | undefined {
+  if (mode === undefined || mode === null) return undefined;
+  if (mode === "enforce" || mode === "shadow") return mode;
+  throw new Error(`OnceRail: ${label} must be "enforce" or "shadow", got ${JSON.stringify(mode)}.`);
+}
+
+/** Shadow result: explicit shadow_allowed, or shadow: true on a response that is not a duplicate. */
+function isShadowResult(check: CheckResponse, mode: PolicyMode | undefined): boolean {
+  if (check.status === "shadow_allowed" || check.decision === "shadow_allowed") return true;
+  if (check.status === "duplicate") return false;
+  return check.shadow === true && mode === "shadow";
+}
+
+function withReceiptAlias<T>(data: T): T {
+  if (data && typeof data === "object" && !Array.isArray(data)) {
+    const d = data as Record<string, unknown>;
+    if (typeof d.receipt_url === "string" && d.receiptUrl === undefined) d.receiptUrl = d.receipt_url;
+    if (Array.isArray(d.actions)) for (const a of d.actions) withReceiptAlias(a);
+  }
+  return data;
+}
+
+/**
+ * The ledger could not be reached or answered with HTTP 5xx: network timeout, connection error, or 5xx.
+ * Subclass of OnceRailError, so existing instanceof OnceRailError handling still works.
+ * status is the HTTP status for 5xx, or 0 for timeout and connection errors.
+ */
+export class OnceRailUnavailableError extends OnceRailError {
+  readonly reason: "timeout" | "connection_error" | "http_5xx";
+  override readonly cause: unknown;
+  constructor(message: string, reason: "timeout" | "connection_error" | "http_5xx", status?: number, cause?: unknown, requestId?: string) {
+    super(message, status ?? 0, cause, requestId);
+    this.name = "OnceRailUnavailableError";
+    this.reason = reason;
+    this.cause = cause;
+  }
+}

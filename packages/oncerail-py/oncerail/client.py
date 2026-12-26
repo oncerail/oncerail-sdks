@@ -5,14 +5,24 @@ Field names, headers and status values follow https://oncerail.com/docs/openapi.
 from __future__ import annotations
 
 import json
+import logging
 import os
+import socket
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any, Callable, Dict, Optional
 
-__all__ = ["OnceRail", "OnceRailClient", "AsyncOnceRailClient", "OnceRailError", "DEFAULT_BASE_URL"]
+__all__ = [
+    "OnceRail", "OnceRailClient", "AsyncOnceRailClient", "OnceRailError", "OnceRailUnavailableError",
+    "DEFAULT_BASE_URL", "DEFAULT_TIMEOUT_SECONDS",
+]
+
+#: Default per-request timeout budget in seconds.
+DEFAULT_TIMEOUT_SECONDS = 5.0
+
+_logger = logging.getLogger("oncerail")
 
 DEFAULT_BASE_URL = "https://oncerail.com"
 VERSION = "0.1.0"
@@ -98,6 +108,51 @@ class OnceRailError(Exception):
         self.code = body.get("error") if isinstance(body, dict) else None
 
 
+class OnceRailUnavailableError(OnceRailError):
+    """The ledger could not be reached or answered with HTTP 5xx.
+
+    reason is "timeout", "connection_error" or "http_5xx". status is the HTTP status for 5xx, or 0 otherwise.
+    """
+
+    def __init__(self, message: str, reason: str, status: int = 0, body: Any = None, request_id: Optional[str] = None):
+        super().__init__(message, status, body, request_id)
+        self.reason = reason
+
+
+def _validate_choice(value: Any, allowed: tuple, name: str) -> Any:
+    if value is not None and value not in allowed:
+        raise ValueError("OnceRail: %s must be one of %s, got %r." % (name, " or ".join(repr(a) for a in allowed), value))
+    return value
+
+
+def _is_timeout(exc: BaseException) -> bool:
+    if isinstance(exc, (socket.timeout, TimeoutError)):
+        return True
+    reason = getattr(exc, "reason", None)
+    return isinstance(reason, (socket.timeout, TimeoutError)) or "timed out" in str(reason or "")
+
+
+def _with_receipt_alias(parsed: Any) -> Any:
+    """Add receiptUrl next to receipt_url when the API returns a shareable receipt URL."""
+    if isinstance(parsed, dict):
+        if isinstance(parsed.get("receipt_url"), str) and "receiptUrl" not in parsed:
+            parsed["receiptUrl"] = parsed["receipt_url"]
+        actions = parsed.get("actions")
+        if isinstance(actions, list):
+            for a in actions:
+                _with_receipt_alias(a)
+    return parsed
+
+
+def _is_shadow_result(check: Dict[str, Any], mode: Optional[str]) -> bool:
+    """Shadow result: explicit shadow_allowed, or shadow: true on a response that is not a duplicate."""
+    if check.get("status") == "shadow_allowed" or check.get("decision") == "shadow_allowed":
+        return True
+    if check.get("status") == "duplicate":
+        return False
+    return check.get("shadow") is True and mode == "shadow"
+
+
 def _strip_none(d: Dict[str, Any]) -> Dict[str, Any]:
     return {k: v for k, v in d.items() if v is not None}
 
@@ -108,7 +163,13 @@ class OnceRail:
     :param api_key: workspace agent key. Falls back to ONCERAIL_API_KEY.
     :param base_url: defaults to https://oncerail.com.
     :param workspace_id: sent as X-OnceRail-Workspace; must match the key's workspace.
-    :param timeout: per-request timeout in seconds.
+    :param timeout: per-request timeout in seconds (legacy name; timeout_seconds wins when both are given).
+    :param timeout_seconds: per-request timeout budget in seconds. Default 5.0.
+    :param on_unavailable: "fail_closed" (default) raises on network timeout, connection error or HTTP 5xx,
+        safe for Stripe refunds and payments. "fail_open" makes check() log a warning and return
+        {"status": "bypassed_fail_open", "bypassed": True, "reason": ...} on network timeout, connection
+        error or HTTP 5xx only. 401, 403, 409 and other 4xx always raise.
+    :param mode: default policy mode for check and run_once, "enforce" or "shadow". Sent as "mode" when set.
     :param transport: optional callable(method, url, headers, body_bytes) -> (status, headers, body_bytes),
         used by tests to mock HTTP.
     """
@@ -118,8 +179,11 @@ class OnceRail:
         api_key: Optional[str] = None,
         base_url: str = DEFAULT_BASE_URL,
         workspace_id: Optional[str] = None,
-        timeout: float = 30.0,
+        timeout: Optional[float] = None,
         transport: Optional[Callable[..., Any]] = None,
+        timeout_seconds: Optional[float] = None,
+        on_unavailable: str = "fail_closed",
+        mode: Optional[str] = None,
     ):
         api_key = api_key or os.environ.get("ONCERAIL_API_KEY")
         if not api_key:
@@ -127,7 +191,15 @@ class OnceRail:
         self.api_key = api_key
         self.base_url = _validate_base_url(base_url).rstrip("/")
         self.workspace_id = workspace_id
-        self.timeout = timeout
+        resolved = timeout_seconds if timeout_seconds is not None else timeout
+        if resolved is None:
+            resolved = DEFAULT_TIMEOUT_SECONDS
+        if not isinstance(resolved, (int, float)) or isinstance(resolved, bool) or resolved <= 0:
+            raise ValueError("OnceRail: timeout_seconds must be a positive number of seconds, got %r." % (resolved,))
+        self.timeout = float(resolved)
+        self.timeout_seconds = self.timeout
+        self.on_unavailable = _validate_choice(on_unavailable, ("fail_closed", "fail_open"), "on_unavailable")
+        self.mode = _validate_choice(mode, ("enforce", "shadow"), "mode")
         self._transport = transport
 
     # ---------- HTTP ----------
@@ -145,15 +217,22 @@ class OnceRail:
             data = json.dumps(body).encode("utf-8")
             headers["Content-Type"] = "application/json"
         url = self.base_url + path
-        if self._transport is not None:
-            status, resp_headers, raw = self._transport(method, url, headers, data)
-        else:
-            req = urllib.request.Request(url, data=data, method=method, headers=headers)
-            try:
-                with _opener.open(req, timeout=self.timeout) as resp:
-                    status, resp_headers, raw = resp.status, resp.headers, resp.read()
-            except urllib.error.HTTPError as e:
-                status, resp_headers, raw = e.code, e.headers, e.read()
+        try:
+            if self._transport is not None:
+                status, resp_headers, raw = self._transport(method, url, headers, data)
+            else:
+                req = urllib.request.Request(url, data=data, method=method, headers=headers)
+                try:
+                    with _opener.open(req, timeout=self.timeout) as resp:
+                        status, resp_headers, raw = resp.status, resp.headers, resp.read()
+                except urllib.error.HTTPError as e:
+                    status, resp_headers, raw = e.code, e.headers, e.read()
+        except urllib.error.HTTPError:
+            raise
+        except (urllib.error.URLError, OSError, socket.timeout) as e:
+            if _is_timeout(e):
+                raise OnceRailUnavailableError("OnceRail request timed out after %s s" % self.timeout, "timeout") from e
+            raise OnceRailUnavailableError("OnceRail connection error: %s" % (getattr(e, "reason", None) or e), "connection_error") from e
         if isinstance(raw, str):
             raw = raw.encode("utf-8")
         parsed: Any = None
@@ -170,8 +249,11 @@ class OnceRail:
                     request_id = resp_headers.get("x-request-id")
                 except Exception:
                     request_id = None
-            raise OnceRailError(message or ("OnceRail request failed with HTTP %s" % status), status, parsed, request_id)
-        return parsed
+            message = message or ("OnceRail request failed with HTTP %s" % status)
+            if status >= 500:
+                raise OnceRailUnavailableError(message, "http_5xx", status, parsed, request_id)
+            raise OnceRailError(message, status, parsed, request_id)
+        return _with_receipt_alias(parsed)
 
     # ---------- API ----------
 
@@ -186,8 +268,15 @@ class OnceRail:
         payload_hash: Optional[str] = None,
         payload: Any = None,
         workspace_id: Optional[str] = None,
+        mode: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """POST /v1/actions/check. Returns status proceed | duplicate | awaiting_approval | denied."""
+        """POST /v1/actions/check. Returns status proceed | duplicate | awaiting_approval | denied
+        (or shadow_allowed in shadow mode).
+
+        mode: optional "enforce" or "shadow" for this call; overrides the client mode and is sent in the JSON body.
+        With on_unavailable="fail_open", a network timeout, connection error or HTTP 5xx returns
+        {"status": "bypassed_fail_open", "bypassed": True, "reason": ...} instead of raising.
+        """
         body = _strip_none({
             "idempotency_key": idempotency_key,
             "agent_id": agent_id,
@@ -198,8 +287,22 @@ class OnceRail:
             "payload_hash": payload_hash,
             "payload": payload,
             "workspace_id": workspace_id,
+            "mode": _validate_choice(mode, ("enforce", "shadow"), "mode") or self.mode,
         })
-        return self._request("POST", "/v1/actions/check", body)
+        try:
+            return self._request("POST", "/v1/actions/check", body)
+        except OnceRailUnavailableError as e:
+            if self.on_unavailable != "fail_open":
+                raise
+            reason = ("http_%s: %s" % (e.status, e)) if e.reason == "http_5xx" else ("%s: %s" % (e.reason, e))
+            bypass = {"status": "bypassed_fail_open", "bypassed": True, "reason": reason}
+            if e.reason == "http_5xx":
+                bypass["http_status"] = e.status
+            _logger.warning(
+                'OnceRail: ledger unavailable (%s); on_unavailable is "fail_open", so the check was bypassed '
+                "and the action is not recorded.", reason,
+            )
+            return bypass
 
     def commit(
         self,
@@ -315,6 +418,7 @@ class OnceRail:
         commit_token: Optional[str] = None,
         commit_failure_on_error: Any = False,
         receipt_id: Optional[Callable[[Any], Optional[str]]] = None,
+        mode: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Run a side effect at most once.
 
@@ -325,6 +429,11 @@ class OnceRail:
           executed | duplicate | awaiting_approval | denied | rejected | approval_timeout
           | approved_commit_token_required
         and "executed": bool. fn only runs for "executed".
+
+        mode: optional "enforce" or "shadow" for the check. In shadow mode the side effect runs even when
+        policy would have paused or denied it, and the result carries "shadow": True.
+        With on_unavailable="fail_open", if the ledger is unreachable (timeout, connection error, 5xx) fn runs
+        without a lock or commit and the result carries "bypassed": True.
         """
         check = self.check(
             idempotency_key=idempotency_key,
@@ -335,8 +444,23 @@ class OnceRail:
             metadata=metadata,
             payload=payload,
             payload_hash=payload_hash,
+            mode=mode,
         )
         st = check.get("status")
+        effective_mode = mode or self.mode
+
+        if st == "bypassed_fail_open":
+            result = fn({"action_id": None, "commit_token": None, "payload_hash": None, "check": check})
+            receipt = _extract_receipt(result, receipt_id)
+            return {
+                "status": "executed", "executed": True, "bypassed": True,
+                "action_id": None, "payload_hash": None, "result": result,
+                "provider_receipt_id": receipt["provider_receipt_id"] if receipt else None,
+                "commit": None, "rollback_token": None, "check": check, "reason": check.get("reason"),
+            }
+
+        if isinstance(check, dict) and _is_shadow_result(check, effective_mode):
+            return self._execute_shadow(check, fn, commit_failure_on_error, receipt_id)
         opts = dict(commit_failure_on_error=commit_failure_on_error, receipt_id=receipt_id)
 
         if st == "proceed":
@@ -444,6 +568,27 @@ class OnceRail:
             **opts
         )
 
+    def _execute_shadow(self, check, fn, commit_failure_on_error=False, receipt_id=None):
+        """Shadow mode never blocks. With a commit_token the action is committed as usual; without one fn runs uncommitted."""
+        token = check.get("commit_token")
+        if isinstance(token, str) and token:
+            out = self._execute(check["action_id"], token, check.get("payload_hash"), check, fn,
+                                commit_failure_on_error=commit_failure_on_error, receipt_id=receipt_id)
+            return dict(out, shadow=True, check=check)
+        ctx = {"action_id": check.get("action_id"), "commit_token": None, "payload_hash": check.get("payload_hash"), "check": check}
+        result = fn(ctx)
+        receipt = _extract_receipt(result, receipt_id)
+        out = {
+            "status": "executed", "executed": True, "shadow": True,
+            "action_id": check.get("action_id"), "payload_hash": check.get("payload_hash"),
+            "result": result, "provider_receipt_id": receipt["provider_receipt_id"] if receipt else None,
+            "commit": None, "rollback_token": None, "check": check,
+        }
+        if check.get("receipt_url"):
+            out["receipt_url"] = check["receipt_url"]
+            out["receiptUrl"] = check["receipt_url"]
+        return out
+
     def _execute(self, action_id, commit_token, payload_hash, check, fn, commit_failure_on_error=False, receipt_id=None):
         ctx = {"action_id": action_id, "commit_token": commit_token, "payload_hash": payload_hash, "check": check}
         try:
@@ -471,7 +616,7 @@ class OnceRail:
             rollback_url=receipt.get("rollback_url"),
             rollback_payload=receipt.get("rollback_payload"),
         )
-        return {
+        out = {
             "status": "executed",
             "executed": True,
             "action_id": action_id,
@@ -481,6 +626,15 @@ class OnceRail:
             "commit": commit,
             "rollback_token": commit.get("rollback_token") if isinstance(commit, dict) else None,
         }
+        link = None
+        if isinstance(commit, dict) and commit.get("receipt_url"):
+            link = commit["receipt_url"]
+        elif isinstance(check, dict) and check.get("receipt_url"):
+            link = check["receipt_url"]
+        if link:
+            out["receipt_url"] = link
+            out["receiptUrl"] = link
+        return out
 
 
 def _is_approved_for_claim(action: Dict[str, Any]) -> bool:
@@ -525,8 +679,11 @@ class AsyncOnceRailClient:
         api_key: Optional[str] = None,
         base_url: str = DEFAULT_BASE_URL,
         workspace_id: Optional[str] = None,
-        timeout: float = 30.0,
+        timeout: Optional[float] = None,
         transport: Optional[Callable[..., Any]] = None,
+        timeout_seconds: Optional[float] = None,
+        on_unavailable: str = "fail_closed",
+        mode: Optional[str] = None,
     ):
         self._sync = OnceRail(
             api_key=api_key,
@@ -534,6 +691,9 @@ class AsyncOnceRailClient:
             workspace_id=workspace_id,
             timeout=timeout,
             transport=transport,
+            timeout_seconds=timeout_seconds,
+            on_unavailable=on_unavailable,
+            mode=mode,
         )
         self.api_key = self._sync.api_key
         self.base_url = self._sync.base_url
