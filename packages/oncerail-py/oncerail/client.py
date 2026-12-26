@@ -1,0 +1,520 @@
+"""OnceRail client. Zero runtime dependencies (urllib + json).
+
+Field names, headers and status values follow https://oncerail.com/docs/openapi.json.
+"""
+from __future__ import annotations
+
+import json
+import os
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from typing import Any, Callable, Dict, Optional
+
+__all__ = ["OnceRail", "OnceRailClient", "AsyncOnceRailClient", "OnceRailError", "DEFAULT_BASE_URL"]
+
+DEFAULT_BASE_URL = "https://oncerail.com"
+VERSION = "0.1.0"
+
+
+class OnceRailError(Exception):
+    """Raised for non-2xx API responses."""
+
+    def __init__(self, message: str, status: int, body: Any = None, request_id: Optional[str] = None):
+        super().__init__(message)
+        self.status = status
+        self.body = body
+        self.request_id = request_id
+        self.code = body.get("error") if isinstance(body, dict) else None
+
+
+def _strip_none(d: Dict[str, Any]) -> Dict[str, Any]:
+    return {k: v for k, v in d.items() if v is not None}
+
+
+class OnceRail:
+    """Client for the OnceRail action ledger.
+
+    :param api_key: workspace agent key. Falls back to ONCERAIL_API_KEY.
+    :param base_url: defaults to https://oncerail.com.
+    :param workspace_id: sent as X-OnceRail-Workspace; must match the key's workspace.
+    :param timeout: per-request timeout in seconds.
+    :param transport: optional callable(method, url, headers, body_bytes) -> (status, headers, body_bytes),
+        used by tests to mock HTTP.
+    """
+
+    def __init__(
+        self,
+        api_key: Optional[str] = None,
+        base_url: str = DEFAULT_BASE_URL,
+        workspace_id: Optional[str] = None,
+        timeout: float = 30.0,
+        transport: Optional[Callable[..., Any]] = None,
+    ):
+        api_key = api_key or os.environ.get("ONCERAIL_API_KEY")
+        if not api_key:
+            raise ValueError("OnceRail: api_key is required (pass api_key or set ONCERAIL_API_KEY).")
+        self.api_key = api_key
+        self.base_url = base_url.rstrip("/")
+        self.workspace_id = workspace_id
+        self.timeout = timeout
+        self._transport = transport
+
+    # ---------- HTTP ----------
+
+    def _request(self, method: str, path: str, body: Any = None, key: Optional[str] = None) -> Any:
+        headers = {
+            "Accept": "application/json",
+            "Authorization": "Bearer " + (key or self.api_key),
+            "User-Agent": "oncerail-sdk-python/" + VERSION,
+        }
+        if self.workspace_id:
+            headers["X-OnceRail-Workspace"] = self.workspace_id
+        data = None
+        if body is not None:
+            data = json.dumps(body).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        url = self.base_url + path
+        if self._transport is not None:
+            status, resp_headers, raw = self._transport(method, url, headers, data)
+        else:
+            req = urllib.request.Request(url, data=data, method=method, headers=headers)
+            try:
+                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                    status, resp_headers, raw = resp.status, resp.headers, resp.read()
+            except urllib.error.HTTPError as e:
+                status, resp_headers, raw = e.code, e.headers, e.read()
+        if isinstance(raw, str):
+            raw = raw.encode("utf-8")
+        parsed: Any = None
+        if raw:
+            try:
+                parsed = json.loads(raw.decode("utf-8"))
+            except ValueError:
+                parsed = raw.decode("utf-8", errors="replace")
+        if status < 200 or status >= 300:
+            message = parsed.get("message") if isinstance(parsed, dict) else None
+            request_id = None
+            if resp_headers is not None:
+                try:
+                    request_id = resp_headers.get("x-request-id")
+                except Exception:
+                    request_id = None
+            raise OnceRailError(message or ("OnceRail request failed with HTTP %s" % status), status, parsed, request_id)
+        return parsed
+
+    # ---------- API ----------
+
+    def check(
+        self,
+        idempotency_key: str,
+        agent_id: str,
+        action_type: str,
+        target_ref: str,
+        summary: str,
+        metadata: Optional[Dict[str, Any]] = None,
+        payload_hash: Optional[str] = None,
+        payload: Any = None,
+        workspace_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """POST /v1/actions/check. Returns status proceed | duplicate | awaiting_approval | denied."""
+        body = _strip_none({
+            "idempotency_key": idempotency_key,
+            "agent_id": agent_id,
+            "action_type": action_type,
+            "target_ref": target_ref,
+            "summary": summary,
+            "metadata": metadata,
+            "payload_hash": payload_hash,
+            "payload": payload,
+            "workspace_id": workspace_id,
+        })
+        return self._request("POST", "/v1/actions/check", body)
+
+    def commit(
+        self,
+        action_id: str,
+        commit_token: str,
+        payload_hash: str,
+        outcome: str,
+        provider_receipt_id: str,
+        rollback_url: Optional[str] = None,
+        rollback_payload: Any = None,
+    ) -> Dict[str, Any]:
+        """POST /v1/actions/{id}/commit. outcome is "succeeded" or "failed"."""
+        if outcome not in ("succeeded", "failed"):
+            raise ValueError('outcome must be "succeeded" or "failed"')
+        body = _strip_none({
+            "commit_token": commit_token,
+            "payload_hash": payload_hash,
+            "outcome": outcome,
+            "provider_receipt_id": provider_receipt_id,
+            "rollback_url": rollback_url,
+            "rollback_payload": rollback_payload,
+        })
+        return self._request("POST", "/v1/actions/%s/commit" % urllib.parse.quote(action_id, safe=""), body)
+
+    def rollback(
+        self,
+        action_id: str,
+        rollback_token: str,
+        reversal_proof: Optional[str] = None,
+        actor: Optional[str] = None,
+        provider_receipt_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """POST /v1/actions/{id}/rollback. Requires the rollback_token returned by commit."""
+        body = _strip_none({
+            "rollback_token": rollback_token,
+            "reversal_proof": reversal_proof,
+            "actor": actor,
+            "provider_receipt_id": provider_receipt_id,
+        })
+        return self._request("POST", "/v1/actions/%s/rollback" % urllib.parse.quote(action_id, safe=""), body)
+
+    def get_action(self, action_id: str) -> Dict[str, Any]:
+        """GET /v1/actions/{id}. Includes audit_events and hash_chain_valid."""
+        return self._request("GET", "/v1/actions/%s" % urllib.parse.quote(action_id, safe=""))
+
+    def list_actions(self, limit: Optional[int] = None, workspace_id: Optional[str] = None) -> Dict[str, Any]:
+        """GET /v1/actions."""
+        q = {}
+        if limit is not None:
+            q["limit"] = str(limit)
+        if workspace_id is not None:
+            q["workspace_id"] = workspace_id
+        qs = ("?" + urllib.parse.urlencode(q)) if q else ""
+        return self._request("GET", "/v1/actions" + qs)
+
+    def claim(self, action_id: str) -> Dict[str, Any]:
+        """POST /v1/actions/{id}/claim.
+
+        After a human approves a gated action, poll GET /v1/actions/{id} until status is
+        "approved", then claim the single-use commit_token once with the agent key.
+        Returns {action_id, status: "proceed", commit_token, payload_hash, expires_at}.
+        HTTP 409 if the action is not approved or the token was already claimed.
+        """
+        return self._request("POST", "/v1/actions/%s/claim" % urllib.parse.quote(action_id, safe=""))
+
+    def decide(self, action_id: str, decision: str, actor: str, payload_hash: str, approver_key: str) -> Dict[str, Any]:
+        """POST /v1/actions/{id}/decision. Requires the workspace APPROVER key; agent keys get 403."""
+        if decision not in ("approved", "rejected"):
+            raise ValueError('decision must be "approved" or "rejected"')
+        if not approver_key:
+            raise ValueError("approver_key is required")
+        body = {"decision": decision, "actor": actor, "payload_hash": payload_hash}
+        return self._request("POST", "/v1/actions/%s/decision" % urllib.parse.quote(action_id, safe=""), body, key=approver_key)
+
+    def status(self) -> Dict[str, Any]:
+        """GET /v1/status."""
+        return self._request("GET", "/v1/status")
+
+    def approval_url(self, action_id: str) -> str:
+        return "%s/approvals/%s" % (self.base_url, urllib.parse.quote(action_id, safe=""))
+
+    def wait_for_approval(self, action_id: str, timeout: float = 30.0, poll_interval: float = 2.0) -> Dict[str, Any]:
+        """Poll GET /v1/actions/{id} until it leaves awaiting_approval or timeout passes.
+
+        After approval the live API reports status "approved"; after rejection, "rejected".
+        GET never returns commit_token. Claim it afterwards with claim().
+        """
+        deadline = time.monotonic() + timeout
+        while True:
+            action = self.get_action(action_id)
+            if action.get("status") != "awaiting_approval":
+                return action
+            if time.monotonic() + poll_interval > deadline:
+                return action
+            time.sleep(poll_interval)
+
+    # ---------- run_once ----------
+
+    def run_once(
+        self,
+        fn: Callable[[Dict[str, Any]], Any],
+        *,
+        idempotency_key: str,
+        agent_id: str,
+        action_type: str,
+        target_ref: str,
+        summary: str,
+        metadata: Optional[Dict[str, Any]] = None,
+        payload: Any = None,
+        payload_hash: Optional[str] = None,
+        wait_for_approval: float = 0,
+        poll_interval: float = 2.0,
+        commit_token: Optional[str] = None,
+        commit_failure_on_error: Any = False,
+        receipt_id: Optional[Callable[[Any], Optional[str]]] = None,
+    ) -> Dict[str, Any]:
+        """Run a side effect at most once.
+
+        fn receives a context dict with action_id, commit_token and payload_hash.
+        fn may return a receipt id string, a dict with "provider_receipt_id", or an object/dict with "id".
+
+        Returns a dict with "status":
+          executed | duplicate | awaiting_approval | denied | rejected | approval_timeout
+          | approved_commit_token_required
+        and "executed": bool. fn only runs for "executed".
+        """
+        check = self.check(
+            idempotency_key=idempotency_key,
+            agent_id=agent_id,
+            action_type=action_type,
+            target_ref=target_ref,
+            summary=summary,
+            metadata=metadata,
+            payload=payload,
+            payload_hash=payload_hash,
+        )
+        st = check.get("status")
+        opts = dict(commit_failure_on_error=commit_failure_on_error, receipt_id=receipt_id)
+
+        if st == "proceed":
+            return self._execute(check["action_id"], check["commit_token"], check["payload_hash"], check, fn, **opts)
+
+        if st == "denied":
+            return {
+                "status": "denied", "executed": False, "action_id": check.get("action_id"),
+                "payload_hash": check.get("payload_hash"), "check": check, "reason": check.get("policy_reason"),
+            }
+
+        if st == "duplicate":
+            resumed = self._try_resume_approved(check, fn, commit_token, opts)
+            if resumed is not None:
+                return resumed
+            return {
+                "status": "rejected" if check.get("action_status") == "rejected" else "duplicate",
+                "executed": False,
+                "action_id": check.get("action_id"),
+                "payload_hash": check.get("payload_hash"),
+                "check": check,
+                "provider_receipt_id": check.get("provider_receipt_id"),
+                "reason": check.get("message"),
+            }
+
+        if st != "awaiting_approval":
+            raise OnceRailError("Unexpected check status: %r" % st, 200, check)
+
+        base = {
+            "executed": False,
+            "action_id": check["action_id"],
+            "payload_hash": check.get("payload_hash"),
+            "check": check,
+            "approval_id": check.get("approval_id"),
+            "approval_url": self.approval_url(check["action_id"]),
+            "expires_at": check.get("expires_at"),
+            "reason": check.get("policy_reason"),
+        }
+        if not wait_for_approval or wait_for_approval <= 0:
+            return dict(base, status="awaiting_approval")
+        action = self.wait_for_approval(check["action_id"], timeout=wait_for_approval, poll_interval=poll_interval)
+        a_status = action.get("status")
+        if a_status == "awaiting_approval":
+            return dict(base, status="approval_timeout", action=action)
+        if a_status == "rejected":
+            return dict(base, status="rejected", action=action)
+        if _is_approved_for_claim(action):
+            return self._claim_and_execute(
+                check["action_id"],
+                action.get("payload_hash") or check["payload_hash"],
+                check,
+                fn,
+                commit_token,
+                opts,
+                dict(base, action=action),
+            )
+        return dict(base, status="duplicate", action=action, provider_receipt_id=action.get("provider_receipt_id"))
+
+    def _try_resume_approved(self, check, fn, commit_token, opts):
+        if check.get("action_status") not in ("locked", "approved"):
+            return None
+        action = self.get_action(check["action_id"])
+        # Live status after approval is "approved". Older approvals reported "locked"
+        # with policy_decision "awaiting_approval". A plain in-flight lock is not claimed.
+        if not _is_approved_for_claim(action):
+            return None
+        skipped = {
+            "executed": False,
+            "action_id": check.get("action_id"),
+            "payload_hash": check.get("payload_hash"),
+            "check": check,
+            "action": action,
+            "provider_receipt_id": check.get("provider_receipt_id"),
+            "reason": check.get("message"),
+        }
+        return self._claim_and_execute(
+            check["action_id"],
+            action.get("payload_hash") or check.get("payload_hash"),
+            check,
+            fn,
+            commit_token,
+            opts,
+            skipped,
+        )
+
+    def _claim_and_execute(self, action_id, payload_hash, check, fn, commit_token, opts, skipped):
+        """Use a supplied commit token, otherwise claim one. A 409 claim does not run fn."""
+        if commit_token:
+            return self._execute(action_id, commit_token, payload_hash, check, fn, **opts)
+        try:
+            claimed = self.claim(action_id)
+        except OnceRailError as error:
+            if error.status == 409:
+                return dict(skipped, status="duplicate", reason=str(error))
+            raise
+        token = claimed.get("commit_token") if isinstance(claimed, dict) else None
+        if not token:
+            return dict(skipped, status="approved_commit_token_required", reason="claim did not return a commit_token")
+        return self._execute(
+            action_id,
+            token,
+            claimed.get("payload_hash") or payload_hash,
+            claimed,
+            fn,
+            **opts
+        )
+
+    def _execute(self, action_id, commit_token, payload_hash, check, fn, commit_failure_on_error=False, receipt_id=None):
+        ctx = {"action_id": action_id, "commit_token": commit_token, "payload_hash": payload_hash, "check": check}
+        try:
+            result = fn(ctx)
+        except Exception as error:
+            if commit_failure_on_error:
+                rid = commit_failure_on_error(error) if callable(commit_failure_on_error) else "error:" + type(error).__name__
+                try:
+                    self.commit(action_id, commit_token, payload_hash, "failed", rid)
+                except Exception:
+                    pass
+            raise
+        receipt = _extract_receipt(result, receipt_id)
+        if receipt is None:
+            raise ValueError(
+                "run_once: fn must return a provider receipt id (a string, {'provider_receipt_id': ...}, "
+                "or an object with 'id'), or pass receipt_id=. Action %s stays locked and was not committed." % action_id
+            )
+        commit = self.commit(
+            action_id,
+            commit_token,
+            payload_hash,
+            "succeeded",
+            receipt["provider_receipt_id"],
+            rollback_url=receipt.get("rollback_url"),
+            rollback_payload=receipt.get("rollback_payload"),
+        )
+        return {
+            "status": "executed",
+            "executed": True,
+            "action_id": action_id,
+            "payload_hash": payload_hash,
+            "result": result,
+            "provider_receipt_id": receipt["provider_receipt_id"],
+            "commit": commit,
+            "rollback_token": commit.get("rollback_token") if isinstance(commit, dict) else None,
+        }
+
+
+def _is_approved_for_claim(action: Dict[str, Any]) -> bool:
+    """Approved gated actions are claimable. Live status is approved; older approvals reported locked."""
+    if action.get("status") == "approved":
+        return True
+    return action.get("status") == "locked" and action.get("policy_decision") == "awaiting_approval"
+
+
+def _extract_receipt(result: Any, custom: Optional[Callable[[Any], Optional[str]]]) -> Optional[Dict[str, Any]]:
+    if custom is not None:
+        rid = custom(result)
+        return {"provider_receipt_id": rid} if rid else None
+    if isinstance(result, str) and result:
+        return {"provider_receipt_id": result}
+    if isinstance(result, dict):
+        rid = result.get("provider_receipt_id") or result.get("id")
+        if not isinstance(rid, str) or not rid:
+            return None
+        return {
+            "provider_receipt_id": rid,
+            "rollback_url": result.get("rollback_url"),
+            "rollback_payload": result.get("rollback_payload"),
+        }
+    rid = getattr(result, "id", None)
+    if isinstance(rid, str) and rid:
+        return {"provider_receipt_id": rid}
+    return None
+
+
+OnceRailClient = OnceRail
+
+
+class AsyncOnceRailClient:
+    """Async client for the OnceRail action ledger.
+
+    Same methods as OnceRailClient. HTTP runs in a worker thread so the event loop is not blocked.
+    """
+
+    def __init__(
+        self,
+        api_key: Optional[str] = None,
+        base_url: str = DEFAULT_BASE_URL,
+        workspace_id: Optional[str] = None,
+        timeout: float = 30.0,
+        transport: Optional[Callable[..., Any]] = None,
+    ):
+        self._sync = OnceRail(
+            api_key=api_key,
+            base_url=base_url,
+            workspace_id=workspace_id,
+            timeout=timeout,
+            transport=transport,
+        )
+        self.api_key = self._sync.api_key
+        self.base_url = self._sync.base_url
+        self.workspace_id = self._sync.workspace_id
+
+    async def _call(self, fn, *args, **kwargs):
+        import asyncio
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(None, lambda: fn(*args, **kwargs))
+
+    async def check(self, *args, **kwargs):
+        return await self._call(self._sync.check, *args, **kwargs)
+
+    async def claim(self, action_id: str) -> Dict[str, Any]:
+        """POST /v1/actions/{id}/claim. Same contract as OnceRailClient.claim."""
+        return await self._call(self._sync.claim, action_id)
+
+    async def commit(self, *args, **kwargs):
+        return await self._call(self._sync.commit, *args, **kwargs)
+
+    async def rollback(self, *args, **kwargs):
+        return await self._call(self._sync.rollback, *args, **kwargs)
+
+    async def get_action(self, action_id: str) -> Dict[str, Any]:
+        return await self._call(self._sync.get_action, action_id)
+
+    async def list_actions(self, *args, **kwargs):
+        return await self._call(self._sync.list_actions, *args, **kwargs)
+
+    async def decide(self, *args, **kwargs):
+        return await self._call(self._sync.decide, *args, **kwargs)
+
+    async def status(self) -> Dict[str, Any]:
+        return await self._call(self._sync.status)
+
+    def approval_url(self, action_id: str) -> str:
+        return self._sync.approval_url(action_id)
+
+    async def wait_for_approval(self, *args, **kwargs):
+        return await self._call(self._sync.wait_for_approval, *args, **kwargs)
+
+    async def run_once(self, fn, **kwargs):
+        """Async run_once. fn may be a sync callback or an async callback."""
+        import asyncio
+        import inspect
+
+        def wrapped(ctx):
+            result = fn(ctx)
+            if inspect.isawaitable(result):
+                return asyncio.run(result)
+            return result
+
+        return await self._call(lambda: self._sync.run_once(wrapped, **kwargs))

@@ -1,0 +1,36 @@
+{
+  "name": "@oncerail/mcp-server",
+  "version": "0.1.0",
+  "description": "Stdio MCP server for OnceRail, the action ledger for AI agents. Maps check_action, wait_for_approval, claim_action, commit_action, rollback_action and get_action_receipt to https://oncerail.com/v1.",
+  "keywords": [
+    "oncerail",
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "ai-agents",
+    "idempotency",
+    "approvals"
+  ],
+  "homepage": "https://oncerail.com",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "oncerail-mcp-server": "./src/index.js"
+  },
+  "main": "./src/index.js",
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "files": [
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "start": "node src/index.js"
+  }
+}
