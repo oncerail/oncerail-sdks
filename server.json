@@ -1,0 +1,26 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.oncerail/oncerail",
+  "title": "OnceRail",
+  "description": "Action ledger for AI agents: idempotency locks, hash-bound approvals, receipts, rollback.",
+  "repository": {
+    "url": "https://github.com/oncerail/oncerail-sdks",
+    "source": "github"
+  },
+  "websiteUrl": "https://oncerail.com",
+  "version": "1.0.0",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://oncerail.com/mcp",
+      "headers": [
+        {
+          "name": "Authorization",
+          "description": "Bearer <agent_key>. Agent keys cannot approve gated actions.",
+          "isRequired": true,
+          "isSecret": true
+        }
+      ]
+    }
+  ]
+}
