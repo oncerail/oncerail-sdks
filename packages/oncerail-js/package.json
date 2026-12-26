@@ -1,0 +1,45 @@
+{
+  "name": "@oncerail/sdk",
+  "version": "0.1.0",
+  "description": "TypeScript/JavaScript client for OnceRail, the action ledger for AI agents: idempotency locks, human approval gates, verified provider receipts, and rollback.",
+  "keywords": [
+    "oncerail",
+    "ai-agents",
+    "idempotency",
+    "human-in-the-loop",
+    "approvals",
+    "mcp",
+    "audit-log",
+    "stripe"
+  ],
+  "homepage": "https://oncerail.com",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "sideEffects": false,
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "prepack": "npm run build",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.0"
+  }
+}

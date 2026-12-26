@@ -1,0 +1,245 @@
+#!/usr/bin/env node
+/**
+ * @oncerail/mcp-server — stdio MCP server that maps the OnceRail MCP tools
+ * (https://oncerail.com/.well-known/mcp.json) onto the live HTTPS API.
+ *
+ * Zero runtime dependencies. MCP messages are newline-delimited JSON-RPC 2.0 on stdin/stdout.
+ *
+ * Environment:
+ *   ONCERAIL_API_KEY   workspace agent key (required for tool calls)
+ *   ONCERAIL_BASE_URL  defaults to https://oncerail.com
+ */
+import readline from "node:readline";
+import { pathToFileURL } from "node:url";
+
+export const SERVER_NAME = "oncerail";
+export const SERVER_VERSION = "0.1.0";
+export const SUPPORTED_PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"];
+
+export const TOOLS = [
+  {
+    name: "check_action",
+    description: "Lock an agent side effect before executing it. Returns proceed, duplicate, awaiting_approval, or denied.",
+    inputSchema: {
+      type: "object",
+      required: ["idempotency_key", "agent_id", "action_type", "target_ref", "summary"],
+      properties: {
+        idempotency_key: { type: "string" },
+        agent_id: { type: "string" },
+        action_type: { type: "string" },
+        target_ref: { type: "string" },
+        summary: { type: "string" },
+        payload_hash: { type: "string" },
+        metadata: { type: "object" },
+      },
+    },
+  },
+  {
+    name: "wait_for_approval",
+    description: "Poll an action until a human decision is recorded or the approval expires. Approvals are bound to the canonical payload_hash and require the workspace approver key.",
+    inputSchema: {
+      type: "object",
+      required: ["action_id"],
+      properties: {
+        action_id: { type: "string" },
+        timeout_ms: { type: "integer", default: 30000 },
+      },
+    },
+  },
+  {
+    name: "claim_action",
+    description: "Claim the single-use commit_token for a human-approved action. Poll get_action_receipt until status is approved, then claim once. A second claim returns a conflict.",
+    inputSchema: {
+      type: "object",
+      required: ["action_id"],
+      properties: {
+        action_id: { type: "string" },
+        actor: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "commit_action",
+    description: "Commit a locked action with the provider receipt after the side effect succeeds or fails. The commit_token is single-use.",
+    inputSchema: {
+      type: "object",
+      required: ["action_id", "commit_token", "outcome", "provider_receipt_id"],
+      properties: {
+        action_id: { type: "string" },
+        commit_token: { type: "string" },
+        payload_hash: { type: "string", description: "Canonical payload_hash from check. Required by the live commit endpoint." },
+        outcome: { type: "string", enum: ["succeeded", "failed"] },
+        provider_receipt_id: { type: "string" },
+        rollback_url: { type: "string" },
+        rollback_payload: {},
+      },
+    },
+  },
+  {
+    name: "rollback_action",
+    description: "Record reversal proof and mark a committed action as rolled_back. Requires the rollback_token returned by commit.",
+    inputSchema: {
+      type: "object",
+      required: ["action_id", "reversal_proof", "rollback_token"],
+      properties: {
+        action_id: { type: "string" },
+        reversal_proof: { type: "string" },
+        rollback_token: { type: "string" },
+        actor: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "get_action_receipt",
+    description: "Return the action, provider receipt, and tamper-evident hash-chained audit events.",
+    inputSchema: {
+      type: "object",
+      required: ["action_id"],
+      properties: { action_id: { type: "string" } },
+    },
+  },
+];
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function pick(obj, keys) {
+  const out = {};
+  for (const k of keys) if (obj[k] !== undefined) out[k] = obj[k];
+  return out;
+}
+
+export function createServer(options = {}) {
+  const apiKey = options.apiKey ?? process.env.ONCERAIL_API_KEY;
+  const baseUrl = (options.baseUrl ?? process.env.ONCERAIL_BASE_URL ?? "https://oncerail.com").replace(/\/+$/, "");
+  const fetchImpl = options.fetch ?? globalThis.fetch;
+
+  async function api(method, path, body) {
+    if (!apiKey) throw new Error("ONCERAIL_API_KEY is not set. Use the workspace agent key from https://oncerail.com.");
+    const headers = {
+      accept: "application/json",
+      authorization: `Bearer ${apiKey}`,
+      "user-agent": `oncerail-mcp-server/${SERVER_VERSION}`,
+    };
+    if (body !== undefined) headers["content-type"] = "application/json";
+    const res = await fetchImpl(baseUrl + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    const text = await res.text();
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch { data = { message: text }; }
+    return { ok: res.ok, status: res.status, data };
+  }
+
+  function toolResult(r) {
+    return {
+      content: [{ type: "text", text: JSON.stringify(r.data, null, 2) }],
+      isError: !r.ok,
+      structuredContent: r.data && typeof r.data === "object" ? r.data : undefined,
+    };
+  }
+
+  async function callTool(name, args = {}) {
+    switch (name) {
+      case "check_action":
+        return toolResult(await api("POST", "/v1/actions/check", pick(args, ["idempotency_key", "agent_id", "action_type", "target_ref", "summary", "payload_hash", "payload", "metadata", "workspace_id"])));
+      case "claim_action": {
+        const id = encodeURIComponent(String(args.action_id ?? ""));
+        const body = args.actor !== undefined ? { actor: args.actor } : undefined;
+        return toolResult(await api("POST", `/v1/actions/${id}/claim`, body));
+      }
+      case "commit_action": {
+        const id = encodeURIComponent(String(args.action_id ?? ""));
+        return toolResult(await api("POST", `/v1/actions/${id}/commit`, pick(args, ["commit_token", "payload_hash", "outcome", "provider_receipt_id", "rollback_url", "rollback_payload"])));
+      }
+      case "rollback_action": {
+        const id = encodeURIComponent(String(args.action_id ?? ""));
+        return toolResult(await api("POST", `/v1/actions/${id}/rollback`, pick(args, ["reversal_proof", "provider_receipt_id", "rollback_token", "actor"])));
+      }
+      case "get_action_receipt": {
+        const id = encodeURIComponent(String(args.action_id ?? ""));
+        return toolResult(await api("GET", `/v1/actions/${id}`));
+      }
+      case "wait_for_approval": {
+        const id = encodeURIComponent(String(args.action_id ?? ""));
+        const timeout = Number.isFinite(args.timeout_ms) ? Math.max(0, Math.min(args.timeout_ms, 120000)) : 30000;
+        const deadline = Date.now() + timeout;
+        for (;;) {
+          const r = await api("GET", `/v1/actions/${id}`);
+          if (!r.ok) return toolResult(r);
+          const status = r.data?.status;
+          if (status !== "awaiting_approval") {
+            // Live status after approval is "approved". Older approvals reported "locked".
+            const approved = status === "approved" || status === "locked";
+            return toolResult({ ...r, data: { ...r.data, approval_state: approved ? "approved" : status } });
+          }
+          if (Date.now() >= deadline) {
+            return toolResult({ ...r, data: { ...r.data, approval_state: "awaiting_approval", timed_out: true } });
+          }
+          await sleep(Math.min(2000, Math.max(50, deadline - Date.now())));
+        }
+      }
+      default:
+        return { content: [{ type: "text", text: `Unknown tool: ${name}` }], isError: true };
+    }
+  }
+
+  /** Handle one JSON-RPC message. Returns a response object, or null for notifications. */
+  async function handle(msg) {
+    if (!msg || msg.jsonrpc !== "2.0" || typeof msg.method !== "string") {
+      return msg && msg.id !== undefined ? { jsonrpc: "2.0", id: msg.id, error: { code: -32600, message: "Invalid Request" } } : null;
+    }
+    const isNotification = msg.id === undefined || msg.id === null;
+    const reply = (result) => (isNotification ? null : { jsonrpc: "2.0", id: msg.id, result });
+    switch (msg.method) {
+      case "initialize": {
+        const requested = msg.params?.protocolVersion;
+        return reply({
+          protocolVersion: SUPPORTED_PROTOCOLS.includes(requested) ? requested : SUPPORTED_PROTOCOLS[0],
+          capabilities: { tools: { listChanged: false } },
+          serverInfo: { name: SERVER_NAME, title: "OnceRail", version: SERVER_VERSION },
+          instructions: "OnceRail action ledger. Call check_action before a side effect, execute only on proceed, then commit_action with the provider receipt. If check returns awaiting_approval, poll get_action_receipt until status is approved, then claim_action once before calling the provider. Do not execute on duplicate, awaiting_approval, or denied.",
+        });
+      }
+      case "notifications/initialized":
+      case "notifications/cancelled":
+        return null;
+      case "ping":
+        return reply({});
+      case "tools/list":
+        return reply({ tools: TOOLS });
+      case "tools/call": {
+        try {
+          return reply(await callTool(msg.params?.name, msg.params?.arguments ?? {}));
+        } catch (err) {
+          return reply({ content: [{ type: "text", text: String(err?.message ?? err) }], isError: true });
+        }
+      }
+      default:
+        return isNotification ? null : { jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: `Method not found: ${msg.method}` } };
+    }
+  }
+
+  return { handle, callTool };
+}
+
+export function serveStdio(server = createServer()) {
+  const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  rl.on("line", async (line) => {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    let msg;
+    try {
+      msg = JSON.parse(trimmed);
+    } catch {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }) + "\n");
+      return;
+    }
+    const messages = Array.isArray(msg) ? msg : [msg];
+    for (const m of messages) {
+      const res = await server.handle(m);
+      if (res) process.stdout.write(JSON.stringify(res) + "\n");
+    }
+  });
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  serveStdio();
+}
