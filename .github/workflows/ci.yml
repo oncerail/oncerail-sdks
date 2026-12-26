@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   node:
-    name: Node 20 (JS SDK + MCP server + OpenAI Agents SDK example)
+    name: Node 20 (JS SDK + MCP server + OpenAI Agents SDK + Vercel AI SDK examples)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -28,11 +28,13 @@ jobs:
         run: npm test
       - name: Test OpenAI Agents SDK example
         run: node --test examples/openai-agents-sdk/test/*.test.mjs
+      - name: Test Vercel AI SDK example
+        run: node --test examples/vercel-ai-sdk/test/*.test.mjs
       - name: Validate n8n template JSON
         run: python3 -m json.tool templates/n8n-stripe-refund-guardrail.json > /dev/null
 
   python:
-    name: Python 3.11 (Python SDK + LangGraph example)
+    name: Python 3.11 (Python SDK + LangGraph + CrewAI examples)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -44,3 +46,5 @@ jobs:
         run: python3 -m unittest discover -s tests -v
       - name: Test LangGraph refund agent example
         run: python3 -m unittest discover -s examples/langgraph-refund-agent -v
+      - name: Test CrewAI refund agent example
+        run: python3 -m unittest discover -s examples/crewai-refund-agent -v
