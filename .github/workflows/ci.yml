@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  node:
+    name: Node 20 (JS SDK + MCP server)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Test @oncerail/sdk
+        working-directory: packages/oncerail-js
+        run: |
+          npm install --no-audit --no-fund
+          npm test
+      - name: Test @oncerail/mcp-server
+        working-directory: packages/oncerail-mcp
+        run: npm test
+      - name: Validate n8n template JSON
+        run: python3 -m json.tool templates/n8n-stripe-refund-guardrail.json > /dev/null
+
+  python:
+    name: Python 3.11 (Python SDK)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Test oncerail
+        working-directory: packages/oncerail-py
+        run: python3 -m unittest discover -s tests -v
