@@ -348,5 +348,122 @@ class ClaimTests(unittest.TestCase):
 
 
 
+
+import threading
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from oncerail import client as client_module
+
+
+class BaseUrlSecurityTests(unittest.TestCase):
+    def test_rejects_cleartext_remote_base_url(self):
+        for bad in ("http://example.com", "http://oncerail.com", "http://localhost.evil.com", "http://192.168.1.10:3000", "ftp://localhost", "oncerail.com"):
+            with self.assertRaises(ValueError, msg=bad):
+                OnceRail("or_agent_test", base_url=bad)
+
+    def test_accepts_https_and_loopback_http(self):
+        for ok in ("https://oncerail.com", "http://localhost:3000", "http://127.0.0.1:8080", "http://[::1]:3000", "HTTP://LOCALHOST:3000"):
+            self.assertEqual(OnceRail("or_agent_test", base_url=ok).base_url, ok.rstrip("/"), ok)
+        self.assertEqual(OnceRail("or_agent_test").base_url, "https://oncerail.com")
+
+    def test_async_client_validates_base_url(self):
+        with self.assertRaises(ValueError):
+            AsyncOnceRailClient("or_agent_test", base_url="http://example.com")
+
+
+class _Recorder(BaseHTTPRequestHandler):
+    seen = {}
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        type(self).seen[self.path] = {k.lower(): v for k, v in self.headers.items()}
+        if self.path == "/redirect-other-port":
+            self.send_response(302)
+            self.send_header("Location", "http://127.0.0.1:%d/landed-cross" % self.server.other_port)
+            self.end_headers()
+            return
+        if self.path == "/redirect-same-origin":
+            self.send_response(302)
+            self.send_header("Location", "/landed-same")
+            self.end_headers()
+            return
+        body = b'{"ok": true}'
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+class _RecorderB(_Recorder):
+    seen = {}
+
+
+def _serve(cls):
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), cls)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    return srv
+
+
+class RedirectSecurityTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.a = _serve(_Recorder)
+        cls.b = _serve(_RecorderB)
+        cls.a.other_port = cls.b.server_address[1]
+        cls.b.other_port = cls.a.server_address[1]
+
+    @classmethod
+    def tearDownClass(cls):
+        for s in (cls.a, cls.b):
+            s.shutdown()
+            s.server_close()
+
+    def test_cross_origin_redirect_strips_credentials(self):
+        _Recorder.seen.clear()
+        _RecorderB.seen.clear()
+        rail = OnceRail("or_agent_test", base_url="http://127.0.0.1:%d" % self.a.server_address[1], workspace_id="ws_1")
+        self.assertEqual(rail._request("GET", "/redirect-other-port"), {"ok": True})
+        self.assertEqual(_Recorder.seen["/redirect-other-port"]["authorization"], "Bearer or_agent_test")
+        landed = _RecorderB.seen["/landed-cross"]
+        self.assertNotIn("authorization", landed)
+        self.assertNotIn("x-oncerail-key", landed)
+
+    def test_same_origin_redirect_keeps_credentials(self):
+        _Recorder.seen.clear()
+        rail = OnceRail("or_agent_test", base_url="http://127.0.0.1:%d" % self.a.server_address[1])
+        self.assertEqual(rail._request("GET", "/redirect-same-origin"), {"ok": True})
+        self.assertEqual(_Recorder.seen["/landed-same"]["authorization"], "Bearer or_agent_test")
+
+    def test_redirect_handler_strips_on_host_or_scheme_change(self):
+        handler = client_module._SafeRedirectHandler()
+
+        def redirect(src, dst):
+            req = urllib.request.Request(src, headers={"Authorization": "Bearer s", "X-OnceRail-Key": "k", "Accept": "application/json"})
+            return handler.redirect_request(req, None, 302, "Found", {}, dst)
+
+        def names(r):
+            return {n.lower() for n in list(r.headers) + list(r.unredirected_hdrs)}
+
+        cross_host = names(redirect("https://oncerail.com/v1/status", "https://evil.example/steal"))
+        self.assertNotIn("authorization", cross_host)
+        self.assertNotIn("x-oncerail-key", cross_host)
+        self.assertIn("accept", cross_host)
+
+        cross_port = names(redirect("https://oncerail.com/v1/status", "https://oncerail.com:8443/v1/status"))
+        self.assertNotIn("authorization", cross_port)
+
+        same = names(redirect("https://oncerail.com/v1/status", "https://oncerail.com/v1/status/"))
+        self.assertIn("authorization", same)
+        self.assertIn("x-oncerail-key", same)
+
+        with self.assertRaises(urllib.error.HTTPError):
+            redirect("https://oncerail.com/v1/status", "http://oncerail.com/v1/status")
+
 if __name__ == "__main__":
     unittest.main()

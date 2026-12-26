@@ -324,3 +324,36 @@ test("runOnce claims an approved duplicate and does not execute when claim retur
   assert.equal(skipped.executed, false);
   assert.match(skipped.reason, /already claimed/);
 });
+
+test("baseUrl must be https unless it points at loopback", () => {
+  const fetch = async () => new Response("{}");
+  for (const bad of ["http://example.com", "http://oncerail.com", "http://localhost.evil.com", "http://192.168.1.10:3000", "ftp://localhost", "oncerail.com"]) {
+    assert.throws(() => new OnceRail({ apiKey: "k", fetch, baseUrl: bad }), /baseUrl/, bad);
+  }
+  for (const ok of ["https://oncerail.com", "http://localhost:3000", "http://127.0.0.1:8080", "http://[::1]:3000", "HTTP://LOCALHOST:3000"]) {
+    assert.equal(new OnceRail({ apiKey: "k", fetch, baseUrl: ok }).baseUrl, ok.replace(/\/+$/, ""), ok);
+  }
+  assert.equal(new OnceRail({ apiKey: "k", fetch }).baseUrl, "https://oncerail.com");
+});
+
+test("caller headers cannot override Authorization", async () => {
+  const m = mockFetch(() => ({ body: { status: "proceed", action_id: "act_1" } }));
+  const client = new OnceRail({
+    apiKey: "or_agent_test",
+    fetch: m.fetch,
+    headers: { Authorization: "Bearer attacker", authorization: "Bearer attacker2", AUTHORIZATION: "Bearer attacker3", "X-Trace": "t1" },
+  });
+  await client.check(input);
+  const sent = new Headers(m.calls[0].headers);
+  assert.equal(sent.get("authorization"), "Bearer or_agent_test");
+  assert.equal(sent.get("x-trace"), "t1");
+  const authKeys = Object.keys(m.calls[0].headers).filter((k) => k.toLowerCase() === "authorization");
+  assert.deepEqual(authKeys, ["authorization"]);
+});
+
+test("decide keeps the approver key even when caller headers set Authorization", async () => {
+  const m = mockFetch(() => ({ body: { status: "approved" } }));
+  const client = new OnceRail({ apiKey: "or_agent_test", fetch: m.fetch, headers: { authorization: "Bearer attacker" } });
+  await client.decide("act_1", { decision: "approved", actor: "steven", payloadHash: "abc" }, "or_approver_test");
+  assert.equal(new Headers(m.calls[0].headers).get("authorization"), "Bearer or_approver_test");
+});

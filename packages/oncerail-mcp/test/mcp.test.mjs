@@ -127,3 +127,14 @@ test("wait_for_approval treats live status approved as approved", async () => {
   assert.equal(res.result.structuredContent.approval_state, "approved");
   assert.equal(res.result.structuredContent.status, "approved");
 });
+
+test("base URL must be https unless it points at loopback", () => {
+  const fetch = async () => new Response("{}");
+  for (const bad of ["http://example.com", "http://oncerail.com", "http://localhost.evil.com", "ftp://localhost", "not a url"]) {
+    assert.throws(() => createServer({ apiKey: "k", fetch, baseUrl: bad }), /base URL/, bad);
+  }
+  for (const ok of ["https://oncerail.com", "http://localhost:3000", "http://127.0.0.1:8080", "http://[::1]:3000"]) {
+    assert.doesNotThrow(() => createServer({ apiKey: "k", fetch, baseUrl: ok }), ok);
+  }
+  assert.doesNotThrow(() => createServer({ apiKey: "k", fetch }));
+});

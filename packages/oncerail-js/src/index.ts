@@ -4,6 +4,27 @@
  */
 
 export const DEFAULT_BASE_URL = "https://oncerail.com";
+
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
+
+/**
+ * Require https:// for baseUrl. Plain http:// is allowed only for local development
+ * against localhost, 127.0.0.1 or [::1], so a bearer key is never sent in cleartext
+ * to a remote host.
+ */
+export function assertSecureBaseUrl(baseUrl: string): string {
+  let url: URL;
+  try {
+    url = new URL(baseUrl);
+  } catch {
+    throw new Error(`OnceRail: baseUrl must be an absolute URL (https://...), got ${JSON.stringify(baseUrl)}.`);
+  }
+  if (url.protocol === "https:") return baseUrl;
+  if (url.protocol === "http:" && LOOPBACK_HOSTS.has(url.hostname.toLowerCase())) return baseUrl;
+  throw new Error(
+    `OnceRail: insecure baseUrl ${JSON.stringify(baseUrl)}. Use https:// so the API key is not sent in cleartext (http:// is allowed only for localhost, 127.0.0.1 or [::1]).`,
+  );
+}
 export const VERSION = "0.1.0";
 
 /** Allowlisted metadata. Unknown keys are dropped by the server and listed in `dropped_metadata_keys`. */
@@ -322,7 +343,7 @@ export class OnceRail {
     const f = opts.fetch ?? (globalThis.fetch as FetchLike | undefined);
     if (!f) throw new Error("OnceRail: global fetch is not available. Use Node 18+ or pass { fetch }.");
     this.apiKey = apiKey;
-    this.baseUrl = (opts.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, "");
+    this.baseUrl = assertSecureBaseUrl(opts.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, "");
     this.workspaceId = opts.workspaceId;
     this.fetchImpl = f;
     this.timeoutMs = opts.timeoutMs ?? 30000;
@@ -330,14 +351,19 @@ export class OnceRail {
   }
 
   private async request<T>(method: "GET" | "POST", path: string, body?: unknown, key?: string): Promise<T> {
-    const headers: Record<string, string> = {
-      accept: "application/json",
-      authorization: `Bearer ${key ?? this.apiKey}`,
-      "user-agent": `oncerail-sdk-js/${VERSION}`,
-      ...this.extraHeaders,
-    };
+    // Caller headers go first and are lower-cased, so no casing of "Authorization"
+    // (or of the workspace header) can replace the credentials the client sets below.
+    const headers: Record<string, string> = {};
+    for (const [name, value] of Object.entries(this.extraHeaders)) {
+      const lower = name.toLowerCase();
+      if (lower === "authorization" || lower === "x-oncerail-key" || lower === "x-oncerail-workspace") continue;
+      headers[lower] = value;
+    }
+    headers["accept"] = "application/json";
+    headers["user-agent"] = `oncerail-sdk-js/${VERSION}`;
     if (this.workspaceId) headers["x-oncerail-workspace"] = this.workspaceId;
     if (body !== undefined) headers["content-type"] = "application/json";
+    headers["authorization"] = `Bearer ${key ?? this.apiKey}`;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     let res: Response;

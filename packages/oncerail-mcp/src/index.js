@@ -108,9 +108,30 @@ function pick(obj, keys) {
   return out;
 }
 
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
+
+/**
+ * Require https:// for the API base URL. Plain http:// is allowed only for local
+ * development against localhost, 127.0.0.1 or [::1], so the API key is never sent
+ * in cleartext to a remote host.
+ */
+export function assertSecureBaseUrl(baseUrl) {
+  let url;
+  try {
+    url = new URL(baseUrl);
+  } catch {
+    throw new Error(`OnceRail MCP: base URL must be an absolute URL (https://...), got ${JSON.stringify(baseUrl)}.`);
+  }
+  if (url.protocol === "https:") return baseUrl;
+  if (url.protocol === "http:" && LOOPBACK_HOSTS.has(url.hostname.toLowerCase())) return baseUrl;
+  throw new Error(
+    `OnceRail MCP: insecure base URL ${JSON.stringify(baseUrl)}. Use https:// so the API key is not sent in cleartext (http:// is allowed only for localhost, 127.0.0.1 or [::1]).`,
+  );
+}
+
 export function createServer(options = {}) {
   const apiKey = options.apiKey ?? process.env.ONCERAIL_API_KEY;
-  const baseUrl = (options.baseUrl ?? process.env.ONCERAIL_BASE_URL ?? "https://oncerail.com").replace(/\/+$/, "");
+  const baseUrl = assertSecureBaseUrl(options.baseUrl ?? process.env.ONCERAIL_BASE_URL ?? "https://oncerail.com").replace(/\/+$/, "");
   const fetchImpl = options.fetch ?? globalThis.fetch;
 
   async function api(method, path, body) {
