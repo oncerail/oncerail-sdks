@@ -28,6 +28,8 @@ Connect any MCP client directly to OnceRail's hosted Streamable HTTP endpoint:
 | --- | --- | --- |
 | LangGraph refund agent (Python) | [`examples/langgraph-refund-agent`](examples/langgraph-refund-agent) | `safe_stripe_refund` tool guard on the Python SDK: proceed, duplicate retry, approval pause with `interrupt()`, then `resume_after_approval` claims, refunds, and commits |
 | OpenAI Agents SDK (TypeScript / Node) | [`examples/openai-agents-sdk`](examples/openai-agents-sdk) | `issue_stripe_refund` `tool()` wrapper on `@oncerail/sdk`, plain ESM for Node 20 with no npm installs, plus `resumeAfterApproval` |
+| CrewAI refund agent (Python) | [`examples/crewai-refund-agent`](examples/crewai-refund-agent) | `OnceRailStripeRefundTool` `BaseTool` for `Agent(tools=[...])` on the Python SDK, with `resume_after_approval` claiming the single-use commit token after approval; runs without CrewAI installed |
+| Vercel AI SDK (TypeScript / Node) | [`examples/vercel-ai-sdk`](examples/vercel-ai-sdk) | `issueStripeRefund` `tool({ description, parameters, execute })` wrapper on `@oncerail/sdk` for `generateText({ model, tools })`, plain ESM for Node 20 with no npm installs, plus `resumeAfterApproval` |
 
 ## n8n template
 
