@@ -17,6 +17,75 @@ __all__ = ["OnceRail", "OnceRailClient", "AsyncOnceRailClient", "OnceRailError",
 DEFAULT_BASE_URL = "https://oncerail.com"
 VERSION = "0.1.0"
 
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+_SENSITIVE_HEADERS = frozenset({"authorization", "x-oncerail-key"})
+
+
+def _validate_base_url(base_url: str) -> str:
+    """Require https:// for base_url.
+
+    Plain http:// is allowed only for local development against localhost,
+    127.0.0.1 or [::1], so the API key is never sent in cleartext to a remote host.
+    """
+    if not isinstance(base_url, str):
+        raise ValueError("OnceRail: base_url must be a string URL (https://...).")
+    try:
+        parts = urllib.parse.urlsplit(base_url)
+        host = (parts.hostname or "").lower()
+    except ValueError:
+        raise ValueError("OnceRail: base_url must be an absolute URL (https://...), got %r." % (base_url,))
+    scheme = parts.scheme.lower()
+    if scheme == "https" and host:
+        return base_url
+    if scheme == "http" and host in _LOOPBACK_HOSTS:
+        return base_url
+    raise ValueError(
+        "OnceRail: insecure base_url %r. Use https:// so the API key is not sent in cleartext "
+        "(http:// is allowed only for localhost, 127.0.0.1 or [::1])." % (base_url,)
+    )
+
+
+def _origin(url: str):
+    parts = urllib.parse.urlsplit(url)
+    scheme = parts.scheme.lower()
+    port = parts.port
+    if port is None:
+        port = {"https": 443, "http": 80}.get(scheme)
+    return (scheme, (parts.hostname or "").lower(), port)
+
+
+def _strip_sensitive_headers(req: "urllib.request.Request") -> None:
+    for store in (req.headers, req.unredirected_hdrs):
+        for name in [n for n in store if n.lower() in _SENSITIVE_HEADERS]:
+            del store[name]
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Drop credentials when a redirect leaves the original origin.
+
+    urllib forwards the Authorization header to the redirect target, even across
+    hosts or from https to http. If a redirect changes scheme, host or port, the
+    Authorization and X-OnceRail-Key headers are removed before the redirected
+    request is sent. Redirects that downgrade https to http are refused outright.
+    """
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new_req is None:
+            return None
+        old_origin = _origin(req.full_url)
+        new_origin = _origin(new_req.full_url)
+        if old_origin[0] == "https" and new_origin[0] != "https" and new_origin[1] not in _LOOPBACK_HOSTS:
+            raise urllib.error.HTTPError(
+                new_req.full_url, code, "OnceRail: refusing redirect from https to insecure %s" % new_origin[0], headers, fp
+            )
+        if new_origin != old_origin:
+            _strip_sensitive_headers(new_req)
+        return new_req
+
+
+_opener = urllib.request.build_opener(_SafeRedirectHandler())
+
 
 class OnceRailError(Exception):
     """Raised for non-2xx API responses."""
@@ -56,7 +125,7 @@ class OnceRail:
         if not api_key:
             raise ValueError("OnceRail: api_key is required (pass api_key or set ONCERAIL_API_KEY).")
         self.api_key = api_key
-        self.base_url = base_url.rstrip("/")
+        self.base_url = _validate_base_url(base_url).rstrip("/")
         self.workspace_id = workspace_id
         self.timeout = timeout
         self._transport = transport
@@ -81,7 +150,7 @@ class OnceRail:
         else:
             req = urllib.request.Request(url, data=data, method=method, headers=headers)
             try:
-                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                with _opener.open(req, timeout=self.timeout) as resp:
                     status, resp_headers, raw = resp.status, resp.headers, resp.read()
             except urllib.error.HTTPError as e:
                 status, resp_headers, raw = e.code, e.headers, e.read()
