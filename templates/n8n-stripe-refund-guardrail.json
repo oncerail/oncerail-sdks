@@ -1,0 +1,1247 @@
+{
+  "name": "OnceRail Stripe Refund Guardrail",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "oncerail-stripe-refund",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "0c3a1e00-0000-4000-8000-000000000001",
+      "name": "Refund Request",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        300
+      ],
+      "webhookId": "6f1c2a4e-9b7d-4c3e-8a51-2d0e7f9b1c42"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Accepts a Webhook POST body ({ charge_id, amount, currency, reason })\n// or a direct item from an AI Agent tool / previous node with the same fields.\nconst out = [];\nfor (const item of $input.all()) {\n  const src = item.json.body && typeof item.json.body === 'object' ? item.json.body : item.json;\n  const charge_id = String(src.charge_id ?? '').trim();\n  const amount = Number(src.amount);\n  if (!charge_id || !Number.isFinite(amount) || amount <= 0) {\n    throw new Error('Expected charge_id and a positive amount (major units, e.g. 25 for $25.00).');\n  }\n  out.push({ json: {\n    charge_id,\n    amount,\n    currency: String(src.currency ?? 'USD').toUpperCase(),\n    reason: String(src.reason ?? 'requested_by_customer'),\n  } });\n}\nreturn out;"
+      },
+      "id": "0c3a1e00-0000-4000-8000-000000000002",
+      "name": "Normalize Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://oncerail.com/v1/actions/check",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.ONCERAIL_AGENT_KEY }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  idempotency_key: 'refund_' + $json.charge_id,\n  agent_id: 'n8n-stripe-refund-guardrail',\n  action_type: 'stripe.refund',\n  target_ref: $json.charge_id,\n  summary: 'Refund ' + $json.amount.toFixed(2) + ' ' + $json.currency + ' on ' + $json.charge_id + ' (' + $json.reason + ')',\n  metadata: { amount: $json.amount, recipient_count: 1, currency: $json.currency }\n}) }}",
+        "options": {}
+      },
+      "id": "0c3a1e00-0000-4000-8000-000000000003",
+      "name": "OnceRail Check",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "rule-proceed",
+                    "leftValue": "={{ $json.status }}",
+                    "rightValue": "proceed",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "proceed"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "rule-duplicate",
+                    "leftValue": "={{ $json.status }}",
+                    "rightValue": "duplicate",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "duplicate"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "rule-awaiting_approval",
+                    "leftValue": "={{ $json.status }}",
+                    "rightValue": "awaiting_approval",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "awaiting_approval"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "rule-denied",
+                    "leftValue": "={{ $json.status }}",
+                    "rightValue": "denied",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "denied"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra",
+          "renameFallbackOutput": "unexpected"
+        }
+      },
+      "id": "0c3a1e00-0000-4000-8000-000000000004",
+      "name": "Route on status",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        660,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.stripe.com/v1/refunds",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.STRIPE_SECRET_KEY }}"
+            },
+            {
+              "name": "Idempotency-Key",
+              "value": "={{ 'oncerail_' + $('OnceRail Check').item.json.action_id }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "specifyBody": "keypair",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "charge",
+              "value": "={{ $('Normalize Input').item.json.charge_id }}"
+            },
+            {
+              "name": "amount",
+              "value": "={{ Math.round($('Normalize Input').item.json.amount * 100) }}"
+            },
+            {
+              "name": "reason",
+              "value": "={{ ['duplicate','fraudulent','requested_by_customer'].includes($('Normalize Input').item.json.reason) ? $('Normalize Input').item.json.reason : 'requested_by_customer' }}"
+            },
+            {
+              "name": "metadata[oncerail_action_id]",
+              "value": "={{ $('OnceRail Check').item.json.action_id }}"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "0c3a1e00-0000-4000-8000-000000000005",
+      "name": "Stripe Refund",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        900,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://oncerail.com/v1/actions/' + $('OnceRail Check').item.json.action_id + '/commit' }}",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.ONCERAIL_AGENT_KEY }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  commit_token: $('OnceRail Check').item.json.commit_token,\n  payload_hash: $('OnceRail Check').item.json.payload_hash,\n  outcome: ($json.statusCode >= 200 && $json.statusCode < 300 && $json.body && $json.body.id) ? 'succeeded' : 'failed',\n  provider_receipt_id: ($json.body && $json.body.id) ? $json.body.id : ('stripe_error_' + $json.statusCode)\n}) }}",
+        "options": {}
+      },
+      "id": "0c3a1e00-0000-4000-8000-000000000006",
+      "name": "OnceRail Commit",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1120,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ result: $json.outcome === 'succeeded' ? 'refund_committed' : 'refund_failed', executed: $json.outcome === 'succeeded', action_id: $json.action_id, status: $json.status, outcome: $json.outcome, provider_receipt_id: $json.provider_receipt_id, payload_hash: $json.payload_hash }) }}",
+        "options": {}
+      },
+      "id": "0c3a1e00-0000-4000-8000-000000000007",
+      "name": "Respond: refund committed",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1340,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "f0",
+              "name": "result",
+              "value": "duplicate_blocked",
+              "type": "string"
+            },
+            {
+              "id": "f1",
+              "name": "executed",
+              "value": false,
+              "type": "boolean"
+            },
+            {
+              "id": "f2",
+              "name": "action_id",
+              "value": "={{ $json.action_id }}",
+              "type": "string"
+            },
+            {
+              "id": "f3",
+              "name": "action_status",
+              "value": "={{ $json.action_status }}",
+              "type": "string"
+            },
+            {
+              "id": "f4",
+              "name": "provider_receipt_id",
+              "value": "={{ $json.provider_receipt_id }}",
+              "type": "string"
+            },
+            {
+              "id": "f5",
+              "name": "original_timestamp",
+              "value": "={{ $json.original_timestamp }}",
+              "type": "string"
+            },
+            {
+              "id": "f6",
+              "name": "message",
+              "value": "={{ $json.message }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "0c3a1e00-0000-4000-8000-000000000008",
+      "name": "Existing receipt (no second refund)",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        900,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json) }}",
+        "options": {}
+      },
+      "id": "0c3a1e00-0000-4000-8000-000000000009",
+      "name": "Respond: existing receipt",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1120,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "f0",
+              "name": "result",
+              "value": "awaiting_approval",
+              "type": "string"
+            },
+            {
+              "id": "f1",
+              "name": "executed",
+              "value": false,
+              "type": "boolean"
+            },
+            {
+              "id": "f2",
+              "name": "action_id",
+              "value": "={{ $json.action_id }}",
+              "type": "string"
+            },
+            {
+              "id": "f3",
+              "name": "approval_id",
+              "value": "={{ $json.approval_id }}",
+              "type": "string"
+            },
+            {
+              "id": "f4",
+              "name": "approval_url",
+              "value": "={{ 'https://oncerail.com/approvals/' + $json.action_id }}",
+              "type": "string"
+            },
+            {
+              "id": "f5",
+              "name": "payload_hash",
+              "value": "={{ $json.payload_hash }}",
+              "type": "string"
+            },
+            {
+              "id": "f6",
+              "name": "expires_at",
+              "value": "={{ $json.expires_at }}",
+              "type": "string"
+            },
+            {
+              "id": "f7",
+              "name": "policy_reason",
+              "value": "={{ $json.policy_reason }}",
+              "type": "string"
+            },
+            {
+              "id": "f8",
+              "name": "message",
+              "value": "A human must approve this refund with the approver key. The workflow polls until a decision, then claims the single-use commit token.",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "0c3a1e00-0000-4000-8000-000000000010",
+      "name": "Approval pending (link for human)",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        900,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "responseCode": 202
+        }
+      },
+      "id": "0c3a1e00-0000-4000-8000-000000000011",
+      "name": "Respond: awaiting approval",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1120,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "resume": "timeInterval",
+        "amount": 30,
+        "unit": "seconds"
+      },
+      "id": "0c3a1e00-0000-4000-8000-000000000012",
+      "name": "Wait before polling",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        1340,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ 'https://oncerail.com/v1/actions/' + $('OnceRail Check').item.json.action_id }}",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.ONCERAIL_AGENT_KEY }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "0c3a1e00-0000-4000-8000-000000000013",
+      "name": "Get action status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1560,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "appr",
+                    "leftValue": "={{ $json.status }}",
+                    "rightValue": "approved",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "approved"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "rej",
+                    "leftValue": "={{ $json.status }}",
+                    "rightValue": "rejected",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  },
+                  {
+                    "id": "exp",
+                    "leftValue": "={{ $json.status }}",
+                    "rightValue": "expired",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  },
+                  {
+                    "id": "expd",
+                    "leftValue": "={{ $json.approval_expires_at || '9999-12-31T00:00:00.000Z' }}",
+                    "rightValue": "={{ $now.toISO() }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "lt"
+                    }
+                  }
+                ],
+                "combinator": "or"
+              },
+              "renameOutput": true,
+              "outputKey": "rejected_or_expired"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra",
+          "renameFallbackOutput": "still_waiting"
+        }
+      },
+      "id": "0c3a1e00-0000-4000-8000-000000000014",
+      "name": "Approval state",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        1780,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://oncerail.com/v1/actions/' + $('OnceRail Check').item.json.action_id + '/claim' }}",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.ONCERAIL_AGENT_KEY }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({}) }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "0c3a1e00-0000-4000-8000-000000000015",
+      "name": "OnceRail Claim",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2000,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "claim-ok",
+              "leftValue": "={{ $json.statusCode }}",
+              "rightValue": 200,
+              "operator": {
+                "type": "number",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "0c3a1e00-0000-4000-8000-000000000016",
+      "name": "Claim won?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2220,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.stripe.com/v1/refunds",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.STRIPE_SECRET_KEY }}"
+            },
+            {
+              "name": "Idempotency-Key",
+              "value": "={{ 'oncerail_' + $('OnceRail Check').item.json.action_id }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "specifyBody": "keypair",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "charge",
+              "value": "={{ $('Normalize Input').item.json.charge_id }}"
+            },
+            {
+              "name": "amount",
+              "value": "={{ Math.round($('Normalize Input').item.json.amount * 100) }}"
+            },
+            {
+              "name": "reason",
+              "value": "={{ ['duplicate','fraudulent','requested_by_customer'].includes($('Normalize Input').item.json.reason) ? $('Normalize Input').item.json.reason : 'requested_by_customer' }}"
+            },
+            {
+              "name": "metadata[oncerail_action_id]",
+              "value": "={{ $('OnceRail Check').item.json.action_id }}"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "0c3a1e00-0000-4000-8000-000000000017",
+      "name": "Stripe Refund (approved)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2440,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://oncerail.com/v1/actions/' + $('OnceRail Check').item.json.action_id + '/commit' }}",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.ONCERAIL_AGENT_KEY }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  commit_token: $('OnceRail Claim').item.json.body.commit_token,\n  payload_hash: $('OnceRail Claim').item.json.body.payload_hash,\n  outcome: ($json.statusCode >= 200 && $json.statusCode < 300 && $json.body && $json.body.id) ? 'succeeded' : 'failed',\n  provider_receipt_id: ($json.body && $json.body.id) ? $json.body.id : ('stripe_error_' + $json.statusCode)\n}) }}",
+        "options": {}
+      },
+      "id": "0c3a1e00-0000-4000-8000-000000000018",
+      "name": "OnceRail Commit (approved)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2660,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "f0",
+              "name": "result",
+              "value": "={{ $json.outcome === 'succeeded' ? 'approved_refund_committed' : 'approved_refund_failed' }}",
+              "type": "string"
+            },
+            {
+              "id": "f1",
+              "name": "action_id",
+              "value": "={{ $json.action_id }}",
+              "type": "string"
+            },
+            {
+              "id": "f2",
+              "name": "status",
+              "value": "={{ $json.status }}",
+              "type": "string"
+            },
+            {
+              "id": "f3",
+              "name": "outcome",
+              "value": "={{ $json.outcome }}",
+              "type": "string"
+            },
+            {
+              "id": "f4",
+              "name": "provider_receipt_id",
+              "value": "={{ $json.provider_receipt_id }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "0c3a1e00-0000-4000-8000-000000000019",
+      "name": "Log approved refund result",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        2880,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "f0",
+              "name": "result",
+              "value": "claim_not_won",
+              "type": "string"
+            },
+            {
+              "id": "f1",
+              "name": "executed",
+              "value": false,
+              "type": "boolean"
+            },
+            {
+              "id": "f2",
+              "name": "http_status",
+              "value": "={{ $json.statusCode }}",
+              "type": "number"
+            },
+            {
+              "id": "f3",
+              "name": "error",
+              "value": "={{ $json.body && $json.body.error }}",
+              "type": "string"
+            },
+            {
+              "id": "f4",
+              "name": "message",
+              "value": "Another execution already claimed the single-use commit token. Not refunding again.",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "0c3a1e00-0000-4000-8000-000000000020",
+      "name": "Log claim lost (409)",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        2440,
+        440
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "f0",
+              "name": "result",
+              "value": "approval_rejected_or_expired",
+              "type": "string"
+            },
+            {
+              "id": "f1",
+              "name": "executed",
+              "value": false,
+              "type": "boolean"
+            },
+            {
+              "id": "f2",
+              "name": "action_id",
+              "value": "={{ $json.action_id }}",
+              "type": "string"
+            },
+            {
+              "id": "f3",
+              "name": "status",
+              "value": "={{ $json.status }}",
+              "type": "string"
+            },
+            {
+              "id": "f4",
+              "name": "decision",
+              "value": "={{ $json.decision }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "0c3a1e00-0000-4000-8000-000000000021",
+      "name": "Log rejected or expired",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        2000,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "f0",
+              "name": "result",
+              "value": "denied_by_policy",
+              "type": "string"
+            },
+            {
+              "id": "f1",
+              "name": "executed",
+              "value": false,
+              "type": "boolean"
+            },
+            {
+              "id": "f2",
+              "name": "action_id",
+              "value": "={{ $json.action_id }}",
+              "type": "string"
+            },
+            {
+              "id": "f3",
+              "name": "policy_reason",
+              "value": "={{ $json.policy_reason }}",
+              "type": "string"
+            },
+            {
+              "id": "f4",
+              "name": "payload_hash",
+              "value": "={{ $json.payload_hash }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "0c3a1e00-0000-4000-8000-000000000022",
+      "name": "Log policy denial",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        900,
+        700
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "responseCode": 403
+        }
+      },
+      "id": "0c3a1e00-0000-4000-8000-000000000023",
+      "name": "Respond: denied",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1120,
+        700
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ result: 'unexpected_check_status', executed: false, check: $json }) }}",
+        "options": {
+          "responseCode": 502
+        }
+      },
+      "id": "0c3a1e00-0000-4000-8000-000000000024",
+      "name": "Respond: unexpected status",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        900,
+        880
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## OnceRail Stripe refund guardrail\nSet env vars on the n8n host (and allow `$env` access in expressions):\n- `ONCERAIL_AGENT_KEY` = workspace **agent** key (`oak_...`). Never put the approver key here.\n- `STRIPE_SECRET_KEY` = Stripe secret or restricted key with refunds write.\n\nPOST `{ \"charge_id\": \"ch_123\", \"amount\": 25, \"currency\": \"USD\", \"reason\": \"requested_by_customer\" }` to the webhook. `amount` is in major units (25 = $25.00); it is converted to cents for Stripe.\n\nDocs: https://oncerail.com/docs",
+        "width": 660,
+        "height": 280
+      },
+      "id": "0c3a1e00-0000-4000-8000-000000000025",
+      "name": "Note: setup",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -60
+      ]
+    },
+    {
+      "parameters": {
+        "content": "### Approval branch\nThe caller already received **202** with the approval link `https://oncerail.com/approvals/<action_id>`. The workflow waits and polls `GET /v1/actions/{id}` until the action is `approved`, `rejected`, or the approval expires.\n\nAfter approval it calls `POST /v1/actions/{id}/claim` with the agent key to get the **single-use** `commit_token`. A second or concurrent claim gets **409**, and this branch stops without refunding.",
+        "width": 720,
+        "height": 220,
+        "color": 5
+      },
+      "id": "0c3a1e00-0000-4000-8000-000000000026",
+      "name": "Note: approval",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1320,
+        700
+      ]
+    }
+  ],
+  "connections": {
+    "Refund Request": {
+      "main": [
+        [
+          {
+            "node": "Normalize Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Input": {
+      "main": [
+        [
+          {
+            "node": "OnceRail Check",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OnceRail Check": {
+      "main": [
+        [
+          {
+            "node": "Route on status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route on status": {
+      "main": [
+        [
+          {
+            "node": "Stripe Refund",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Existing receipt (no second refund)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Approval pending (link for human)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log policy denial",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond: unexpected status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Stripe Refund": {
+      "main": [
+        [
+          {
+            "node": "OnceRail Commit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OnceRail Commit": {
+      "main": [
+        [
+          {
+            "node": "Respond: refund committed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Existing receipt (no second refund)": {
+      "main": [
+        [
+          {
+            "node": "Respond: existing receipt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Approval pending (link for human)": {
+      "main": [
+        [
+          {
+            "node": "Respond: awaiting approval",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond: awaiting approval": {
+      "main": [
+        [
+          {
+            "node": "Wait before polling",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait before polling": {
+      "main": [
+        [
+          {
+            "node": "Get action status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get action status": {
+      "main": [
+        [
+          {
+            "node": "Approval state",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Approval state": {
+      "main": [
+        [
+          {
+            "node": "OnceRail Claim",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log rejected or expired",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Wait before polling",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OnceRail Claim": {
+      "main": [
+        [
+          {
+            "node": "Claim won?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim won?": {
+      "main": [
+        [
+          {
+            "node": "Stripe Refund (approved)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log claim lost (409)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Stripe Refund (approved)": {
+      "main": [
+        [
+          {
+            "node": "OnceRail Commit (approved)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OnceRail Commit (approved)": {
+      "main": [
+        [
+          {
+            "node": "Log approved refund result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log policy denial": {
+      "main": [
+        [
+          {
+            "node": "Respond: denied",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}

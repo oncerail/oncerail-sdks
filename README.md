@@ -1,5 +1,7 @@
 # OnceRail SDKs & MCP Server
 
+[![CI](https://github.com/oncerail/oncerail-sdks/actions/workflows/ci.yml/badge.svg)](https://github.com/oncerail/oncerail-sdks/actions/workflows/ci.yml)
+
 Official client libraries and MCP server for **[OnceRail](https://oncerail.com)** — the action ledger for AI agents.
 
 OnceRail sits around high-impact agent side effects (Stripe refunds, email sends, CRM writes, billing actions) so retries never execute twice, high-risk actions pause for payload-hash-bound human approval, and every committed action produces a tamper-evident receipt and rollback trail.
@@ -19,6 +21,10 @@ Connect any MCP client directly to OnceRail's hosted Streamable HTTP endpoint:
 - **Endpoint:** `https://oncerail.com/mcp`
 - **Auth:** `Authorization: Bearer <agent_key>`
 - **Manifest:** [`https://oncerail.com/.well-known/mcp.json`](https://oncerail.com/.well-known/mcp.json)
+
+## n8n template
+
+- [`templates/n8n-stripe-refund-guardrail.json`](templates/n8n-stripe-refund-guardrail.json): importable n8n workflow (Workflows → Import from File) that checks a Stripe refund with OnceRail before calling Stripe, returns the original receipt on `duplicate`, waits for human approval and claims the single-use commit token on `awaiting_approval`, and stops on `denied`. Setup notes: [`templates/README.md`](templates/README.md).
 
 ## Links
 
