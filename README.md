@@ -35,6 +35,16 @@ Connect any MCP client directly to OnceRail's hosted Streamable HTTP endpoint:
 
 - [`templates/n8n-stripe-refund-guardrail.json`](templates/n8n-stripe-refund-guardrail.json): importable n8n workflow (Workflows → Import from File) that checks a Stripe refund with OnceRail before calling Stripe, returns the original receipt on `duplicate`, waits for human approval and claims the single-use commit token on `awaiting_approval`, and stops on `denied`. Setup notes: [`templates/README.md`](templates/README.md).
 
+## Shadow mode and fail-open / fail-closed
+
+```ts
+const rail = new OnceRail({ apiKey, mode: "shadow", onUnavailable: "fail_closed", timeoutMs: 5000 });
+const check = await rail.check({ idempotencyKey, agentId, actionType: "crm.update", targetRef, summary });
+// Shadow mode records what policy would decide and still lets the side effect run.
+// fail_closed (default) throws on timeout, connection error or 5xx. fail_open returns { status: "bypassed_fail_open", bypassed: true, reason } instead.
+// 401, 403 and 409 are never bypassed. Python: OnceRail(mode="shadow", on_unavailable="fail_open", timeout_seconds=5.0).
+```
+
 ## Links
 
 - Live sandbox (no signup): [https://oncerail.com](https://oncerail.com)

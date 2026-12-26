@@ -19,7 +19,7 @@ export const SUPPORTED_PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 export const TOOLS = [
   {
     name: "check_action",
-    description: "Lock an agent side effect before executing it. Returns proceed, duplicate, awaiting_approval, or denied.",
+    description: "Lock an agent side effect before executing it. Returns proceed, duplicate, awaiting_approval, or denied. Pass mode: shadow to record the policy decision without blocking.",
     inputSchema: {
       type: "object",
       required: ["idempotency_key", "agent_id", "action_type", "target_ref", "summary"],
@@ -31,6 +31,7 @@ export const TOOLS = [
         summary: { type: "string" },
         payload_hash: { type: "string" },
         metadata: { type: "object" },
+        mode: { type: "string", enum: ["enforce", "shadow"], description: "Optional. shadow records what policy would decide without blocking the side effect." },
       },
     },
   },
@@ -159,8 +160,12 @@ export function createServer(options = {}) {
 
   async function callTool(name, args = {}) {
     switch (name) {
-      case "check_action":
-        return toolResult(await api("POST", "/v1/actions/check", pick(args, ["idempotency_key", "agent_id", "action_type", "target_ref", "summary", "payload_hash", "payload", "metadata", "workspace_id"])));
+      case "check_action": {
+        if (args.mode !== undefined && args.mode !== "enforce" && args.mode !== "shadow") {
+          return toolResult({ ok: false, status: 400, data: { error: "invalid_mode", message: 'mode must be "enforce" or "shadow".' } });
+        }
+        return toolResult(await api("POST", "/v1/actions/check", pick(args, ["idempotency_key", "agent_id", "action_type", "target_ref", "summary", "payload_hash", "payload", "metadata", "workspace_id", "mode"])));
+      }
       case "claim_action": {
         const id = encodeURIComponent(String(args.action_id ?? ""));
         const body = args.actor !== undefined ? { actor: args.actor } : undefined;

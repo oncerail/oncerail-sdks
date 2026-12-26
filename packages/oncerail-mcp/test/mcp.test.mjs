@@ -138,3 +138,21 @@ test("base URL must be https unless it points at loopback", () => {
   }
   assert.doesNotThrow(() => createServer({ apiKey: "k", fetch }));
 });
+
+test("check_action accepts optional mode enforce|shadow and forwards it", async () => {
+  const schema = TOOLS.find((t) => t.name === "check_action").inputSchema;
+  assert.deepEqual(schema.properties.mode.enum, ["enforce", "shadow"]);
+  assert.equal(schema.required.includes("mode"), false);
+  const m = mockFetch(() => ({ body: { status: "shadow_allowed", shadow: true, action_id: "act_1", payload_hash: "h1" } }));
+  const s = createServer({ apiKey: "agent", fetch: m.fetch });
+  const base = { idempotency_key: "k1", agent_id: "a", action_type: "crm.update", target_ref: "c_1", summary: "Update" };
+  const shadow = await s.handle({ jsonrpc: "2.0", id: 20, method: "tools/call", params: { name: "check_action", arguments: { ...base, mode: "shadow" } } });
+  assert.equal(shadow.result.isError, false);
+  assert.equal(shadow.result.structuredContent.status, "shadow_allowed");
+  assert.equal(m.calls[0].body.mode, "shadow");
+  await s.handle({ jsonrpc: "2.0", id: 21, method: "tools/call", params: { name: "check_action", arguments: base } });
+  assert.equal("mode" in m.calls[1].body, false);
+  const bad = await s.handle({ jsonrpc: "2.0", id: 22, method: "tools/call", params: { name: "check_action", arguments: { ...base, mode: "audit" } } });
+  assert.equal(bad.result.isError, true);
+  assert.equal(m.calls.length, 2);
+});
