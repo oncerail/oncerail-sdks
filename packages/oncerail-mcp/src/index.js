@@ -6,8 +6,9 @@
  * Zero runtime dependencies. MCP messages are newline-delimited JSON-RPC 2.0 on stdin/stdout.
  *
  * Environment:
- *   ONCERAIL_API_KEY   workspace agent key (required for tool calls)
- *   ONCERAIL_BASE_URL  defaults to https://oncerail.com
+ *   ONCERAIL_API_KEY        workspace agent key (required for tool calls)
+ *   ONCERAIL_APPROVER_KEY   workspace approver key (required for list_reconciliation and reconcile_action)
+ *   ONCERAIL_BASE_URL       defaults to https://oncerail.com
  */
 import readline from "node:readline";
 import { pathToFileURL } from "node:url";
@@ -49,13 +50,14 @@ export const TOOLS = [
   },
   {
     name: "claim_action",
-    description: "Claim the single-use commit_token for a human-approved action. Poll get_action_receipt until status is approved, then claim once. A second claim returns a conflict.",
+    description: "Claim the single-use commit_token for a human-approved action. Poll get_action_receipt until status is approved, then claim once. A second claim returns a conflict. Optional claim_ttl_seconds (integer 1 to 86400) sets how long the claim stays open before an uncommitted action moves to needs_reconciliation.",
     inputSchema: {
       type: "object",
       required: ["action_id"],
       properties: {
         action_id: { type: "string" },
         actor: { type: "string" },
+        claim_ttl_seconds: { type: "integer", minimum: 1, maximum: 86400, description: "Optional. Seconds until a claimed action that is never committed moves to needs_reconciliation. Default 300." },
       },
     },
   },
@@ -99,6 +101,30 @@ export const TOOLS = [
       properties: { action_id: { type: "string" } },
     },
   },
+  {
+    name: "list_reconciliation",
+    description: "List actions in needs_reconciliation. Requires ONCERAIL_APPROVER_KEY. Agent keys receive HTTP 403.",
+    inputSchema: {
+      type: "object",
+      properties: {},
+    },
+  },
+  {
+    name: "reconcile_action",
+    description: "Resolve a needs_reconciliation action. Requires ONCERAIL_APPROVER_KEY. resolution must be reconciled_succeeded, reconciled_failed, or reconciled_rolled_back.",
+    inputSchema: {
+      type: "object",
+      required: ["action_id", "resolution"],
+      properties: {
+        action_id: { type: "string" },
+        owner: { type: "string" },
+        provider_evidence: { type: "string" },
+        resolution: { type: "string", enum: ["reconciled_succeeded", "reconciled_failed", "reconciled_rolled_back"] },
+        provider_receipt_id: { type: "string" },
+        notes: { type: "string" },
+      },
+    },
+  },
 ];
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -132,14 +158,16 @@ export function assertSecureBaseUrl(baseUrl) {
 
 export function createServer(options = {}) {
   const apiKey = options.apiKey ?? process.env.ONCERAIL_API_KEY;
+  const approverKey = options.approverKey ?? process.env.ONCERAIL_APPROVER_KEY;
   const baseUrl = assertSecureBaseUrl(options.baseUrl ?? process.env.ONCERAIL_BASE_URL ?? "https://oncerail.com").replace(/\/+$/, "");
   const fetchImpl = options.fetch ?? globalThis.fetch;
 
-  async function api(method, path, body) {
-    if (!apiKey) throw new Error("ONCERAIL_API_KEY is not set. Use the workspace agent key from https://oncerail.com.");
+  async function api(method, path, body, key) {
+    const authKey = key ?? apiKey;
+    if (!authKey) throw new Error("ONCERAIL_API_KEY is not set. Use the workspace agent key from https://oncerail.com.");
     const headers = {
       accept: "application/json",
-      authorization: `Bearer ${apiKey}`,
+      authorization: `Bearer ${authKey}`,
       "user-agent": `oncerail-mcp-server/${SERVER_VERSION}`,
     };
     if (body !== undefined) headers["content-type"] = "application/json";
@@ -168,8 +196,8 @@ export function createServer(options = {}) {
       }
       case "claim_action": {
         const id = encodeURIComponent(String(args.action_id ?? ""));
-        const body = args.actor !== undefined ? { actor: args.actor } : undefined;
-        return toolResult(await api("POST", `/v1/actions/${id}/claim`, body));
+        const body = pick(args, ["actor", "claim_ttl_seconds"]);
+        return toolResult(await api("POST", `/v1/actions/${id}/claim`, Object.keys(body).length ? body : undefined));
       }
       case "commit_action": {
         const id = encodeURIComponent(String(args.action_id ?? ""));
@@ -182,6 +210,30 @@ export function createServer(options = {}) {
       case "get_action_receipt": {
         const id = encodeURIComponent(String(args.action_id ?? ""));
         return toolResult(await api("GET", `/v1/actions/${id}`));
+      }
+      case "list_reconciliation": {
+        if (!approverKey) {
+          return {
+            content: [{ type: "text", text: "ONCERAIL_APPROVER_KEY is not set. list_reconciliation requires the workspace approver key." }],
+            isError: true,
+          };
+        }
+        return toolResult(await api("GET", "/v1/reconciliation", undefined, approverKey));
+      }
+      case "reconcile_action": {
+        if (!approverKey) {
+          return {
+            content: [{ type: "text", text: "ONCERAIL_APPROVER_KEY is not set. reconcile_action requires the workspace approver key." }],
+            isError: true,
+          };
+        }
+        const id = encodeURIComponent(String(args.action_id ?? ""));
+        return toolResult(await api(
+          "POST",
+          `/v1/actions/${id}/reconcile`,
+          pick(args, ["owner", "provider_evidence", "resolution", "provider_receipt_id", "notes"]),
+          approverKey,
+        ));
       }
       case "wait_for_approval": {
         const id = encodeURIComponent(String(args.action_id ?? ""));

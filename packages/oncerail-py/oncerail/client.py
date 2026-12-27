@@ -358,15 +358,20 @@ class OnceRail:
         qs = ("?" + urllib.parse.urlencode(q)) if q else ""
         return self._request("GET", "/v1/actions" + qs)
 
-    def claim(self, action_id: str) -> Dict[str, Any]:
+    def claim(self, action_id: str, claim_ttl_seconds: Optional[int] = None) -> Dict[str, Any]:
         """POST /v1/actions/{id}/claim.
 
         After a human approves a gated action, poll GET /v1/actions/{id} until status is
         "approved", then claim the single-use commit_token once with the agent key.
-        Returns {action_id, status: "proceed", commit_token, payload_hash, expires_at}.
+        Returns {action_id, status: "proceed", commit_token, payload_hash, expires_at, claim_expires_at}.
         HTTP 409 if the action is not approved or the token was already claimed.
+
+        claim_ttl_seconds is optional. When set, it is sent as claim_ttl_seconds (integer 1..86400).
+        If claim succeeds and commit never arrives, the action moves to needs_reconciliation
+        after claim_expires_at. The default claim TTL is 300 seconds.
         """
-        return self._request("POST", "/v1/actions/%s/claim" % urllib.parse.quote(action_id, safe=""))
+        body = None if claim_ttl_seconds is None else {"claim_ttl_seconds": claim_ttl_seconds}
+        return self._request("POST", "/v1/actions/%s/claim" % urllib.parse.quote(action_id, safe=""), body)
 
     def decide(self, action_id: str, decision: str, actor: str, payload_hash: str, approver_key: str) -> Dict[str, Any]:
         """POST /v1/actions/{id}/decision. Requires the workspace APPROVER key; agent keys get 403."""
@@ -376,6 +381,50 @@ class OnceRail:
             raise ValueError("approver_key is required")
         body = {"decision": decision, "actor": actor, "payload_hash": payload_hash}
         return self._request("POST", "/v1/actions/%s/decision" % urllib.parse.quote(action_id, safe=""), body, key=approver_key)
+
+    def list_reconciliation(self, approver_key: Optional[str] = None) -> Dict[str, Any]:
+        """GET /v1/reconciliation. Requires the workspace APPROVER key; agent keys get 403.
+
+        Returns {"actions": [...]} for actions in needs_reconciliation.
+        """
+        if not approver_key:
+            raise ValueError("approver_key is required")
+        return self._request("GET", "/v1/reconciliation", key=approver_key)
+
+    def reconcile(
+        self,
+        action_id: str,
+        resolution: str,
+        approver_key: Optional[str] = None,
+        owner: Optional[str] = None,
+        provider_evidence: Optional[str] = None,
+        provider_receipt_id: Optional[str] = None,
+        notes: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """POST /v1/actions/{id}/reconcile. Requires the workspace APPROVER key; agent keys get 403.
+
+        resolution must be reconciled_succeeded, reconciled_failed, or reconciled_rolled_back.
+        Optional body fields: owner, provider_evidence, provider_receipt_id, notes.
+        """
+        if not approver_key:
+            raise ValueError("approver_key is required")
+        if resolution not in ("reconciled_succeeded", "reconciled_failed", "reconciled_rolled_back"):
+            raise ValueError(
+                "resolution must be reconciled_succeeded, reconciled_failed, or reconciled_rolled_back"
+            )
+        body = _strip_none({
+            "owner": owner,
+            "provider_evidence": provider_evidence,
+            "resolution": resolution,
+            "provider_receipt_id": provider_receipt_id,
+            "notes": notes,
+        })
+        return self._request(
+            "POST",
+            "/v1/actions/%s/reconcile" % urllib.parse.quote(action_id, safe=""),
+            body,
+            key=approver_key,
+        )
 
     def status(self) -> Dict[str, Any]:
         """GET /v1/status."""
@@ -707,9 +756,17 @@ class AsyncOnceRailClient:
     async def check(self, *args, **kwargs):
         return await self._call(self._sync.check, *args, **kwargs)
 
-    async def claim(self, action_id: str) -> Dict[str, Any]:
+    async def claim(self, action_id: str, claim_ttl_seconds: Optional[int] = None) -> Dict[str, Any]:
         """POST /v1/actions/{id}/claim. Same contract as OnceRailClient.claim."""
-        return await self._call(self._sync.claim, action_id)
+        return await self._call(self._sync.claim, action_id, claim_ttl_seconds)
+
+    async def list_reconciliation(self, approver_key: Optional[str] = None) -> Dict[str, Any]:
+        """GET /v1/reconciliation. Same contract as OnceRailClient.list_reconciliation."""
+        return await self._call(self._sync.list_reconciliation, approver_key)
+
+    async def reconcile(self, *args, **kwargs):
+        """POST /v1/actions/{id}/reconcile. Same contract as OnceRailClient.reconcile."""
+        return await self._call(self._sync.reconcile, *args, **kwargs)
 
     async def commit(self, *args, **kwargs):
         return await self._call(self._sync.commit, *args, **kwargs)

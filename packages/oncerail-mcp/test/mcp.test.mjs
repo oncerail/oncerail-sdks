@@ -20,7 +20,7 @@ test("initialize and tools/list expose the manifest tools including claim_action
   assert.equal(init.result.protocolVersion, "2025-03-26");
   assert.equal(init.result.serverInfo.name, "oncerail");
   const list = await s.handle({ jsonrpc: "2.0", id: 2, method: "tools/list" });
-  assert.deepEqual(list.result.tools.map((t) => t.name), ["check_action", "wait_for_approval", "claim_action", "commit_action", "rollback_action", "get_action_receipt"]);
+  assert.deepEqual(list.result.tools.map((t) => t.name), ["check_action", "wait_for_approval", "claim_action", "commit_action", "rollback_action", "get_action_receipt", "list_reconciliation", "reconcile_action"]);
   assert.deepEqual(TOOLS[0].inputSchema.required, ["idempotency_key", "agent_id", "action_type", "target_ref", "summary"]);
   assert.equal(await s.handle({ jsonrpc: "2.0", method: "notifications/initialized" }), null);
 });
@@ -90,7 +90,7 @@ test("stdio transport answers newline-delimited JSON-RPC", async () => {
   child.kill();
   assert.equal(lines.length, 2);
   assert.equal(JSON.parse(lines[0]).result.protocolVersion, "2025-06-18");
-  assert.equal(JSON.parse(lines[1]).result.tools.length, 6);
+  assert.equal(JSON.parse(lines[1]).result.tools.length, 8);
 });
 
 test("claim_action posts to /v1/actions/{id}/claim", async () => {
