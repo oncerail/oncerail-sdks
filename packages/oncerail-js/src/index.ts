@@ -197,6 +197,58 @@ export interface ClaimResponse extends ReceiptLink {
   commit_token: string;
   payload_hash: string;
   expires_at?: string | null;
+  /** When a claimed action that is never committed moves to needs_reconciliation. */
+  claim_expires_at?: string | null;
+  reason?: string;
+}
+
+export interface ClaimOptions {
+  /**
+   * Optional claim TTL in seconds, sent as claim_ttl_seconds.
+   * The live API accepts an integer from 1 to 86400. Default claim TTL is 300 seconds.
+   * If the claim succeeds and commit never arrives, the action moves to needs_reconciliation after claim_expires_at.
+   */
+  claimTtlSeconds?: number;
+}
+
+export type ReconciliationResolution = "reconciled_succeeded" | "reconciled_failed" | "reconciled_rolled_back";
+
+export interface ListReconciliationOptions {
+  /** Workspace approver key. Required. Agent keys receive HTTP 403. */
+  approverKey?: string;
+}
+
+export interface ReconciliationItem extends ReceiptLink {
+  action_id: string;
+  status: string;
+  reason?: string;
+  age_seconds?: number;
+  reconciliation_owner?: string | null;
+  provider_evidence?: string | null;
+  payload_hash?: string;
+  lookup_hint?: string;
+  action_type?: string;
+  summary?: string;
+  idempotency_key?: string;
+}
+
+export interface ListReconciliationResponse {
+  actions: ReconciliationItem[];
+}
+
+export interface ReconcileInput {
+  /** Workspace approver key. Required. Agent keys receive HTTP 403. */
+  approverKey?: string;
+  /** Person or system resolving the interrupted action. Sent as owner. */
+  owner?: string;
+  /** Provider lookup evidence. Sent as provider_evidence. */
+  providerEvidence?: string;
+  /** reconciled_succeeded, reconciled_failed, or reconciled_rolled_back. */
+  resolution: ReconciliationResolution;
+  /** Provider receipt id, when known. Sent as provider_receipt_id. */
+  providerReceiptId?: string;
+  /** Optional note stored on the reconciliation audit event. */
+  notes?: string;
 }
 
 export interface Action extends ReceiptLink {
@@ -225,6 +277,13 @@ export interface Action extends ReceiptLink {
   rolled_back_at?: string | null;
   /** Returned by a successful commit with outcome "succeeded". */
   rollback_token?: string | null;
+  mode?: PolicyMode;
+  claim_expires_at?: string | null;
+  reconciliation_owner?: string | null;
+  provider_evidence?: string | null;
+  reconciliation_resolution?: ReconciliationResolution | string | null;
+  reconciled_at?: string | null;
+  reconciliation_reason?: string | null;
 }
 
 export interface AuditEvent {
@@ -584,8 +643,40 @@ export class OnceRail {
    * Returns { action_id, status: "proceed", commit_token, payload_hash, expires_at }.
    * HTTP 409 if the action is not approved, or if the token was already claimed.
    */
-  claim(actionId: string): Promise<ClaimResponse> {
-    return this.request<ClaimResponse>("POST", `/v1/actions/${encodeURIComponent(actionId)}/claim`);
+  claim(actionId: string, options: ClaimOptions = {}): Promise<ClaimResponse> {
+    const body = options.claimTtlSeconds === undefined ? undefined : { claim_ttl_seconds: options.claimTtlSeconds };
+    return this.request<ClaimResponse>("POST", `/v1/actions/${encodeURIComponent(actionId)}/claim`, body);
+  }
+
+  /**
+   * GET /v1/reconciliation — list actions in needs_reconciliation for the workspace.
+   * Requires the workspace APPROVER key; agent keys get 403.
+   */
+  listReconciliation(options: ListReconciliationOptions = {}): Promise<ListReconciliationResponse> {
+    if (!options.approverKey) throw new Error("OnceRail.listReconciliation: approverKey is required.");
+    return this.request<ListReconciliationResponse>("GET", "/v1/reconciliation", undefined, options.approverKey);
+  }
+
+  /**
+   * POST /v1/actions/{id}/reconcile — resolve a needs_reconciliation action.
+   * Requires the workspace APPROVER key; agent keys get 403.
+   * Body fields: owner, provider_evidence, resolution, provider_receipt_id, notes.
+   */
+  reconcile(actionId: string, input: ReconcileInput): Promise<Action> {
+    if (!input?.approverKey) throw new Error("OnceRail.reconcile: approverKey is required.");
+    const body = stripUndefined({
+      owner: input.owner,
+      provider_evidence: input.providerEvidence,
+      resolution: input.resolution,
+      provider_receipt_id: input.providerReceiptId,
+      notes: input.notes,
+    });
+    return this.request<Action>(
+      "POST",
+      `/v1/actions/${encodeURIComponent(actionId)}/reconcile`,
+      body,
+      input.approverKey,
+    );
   }
 
   /**

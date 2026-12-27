@@ -45,6 +45,27 @@ const check = await rail.check({ idempotencyKey, agentId, actionType: "crm.updat
 // 401, 403 and 409 are never bypassed. Python: OnceRail(mode="shadow", on_unavailable="fail_open", timeout_seconds=5.0).
 ```
 
+## Reconciliation Queue
+
+If a claim succeeds and commit never arrives, the action moves to `needs_reconciliation`. The default claim TTL is 300 seconds. Pass an optional claim TTL to shorten or lengthen that window. Listing and resolving the queue requires the workspace approver key. Agent keys get HTTP 403.
+
+```ts
+const claimed = await rail.claim(actionId, { claimTtlSeconds: 300 });
+const queue = await rail.listReconciliation({ approverKey });
+await rail.reconcile(actionId, {
+  approverKey,
+  owner: "finance",
+  providerEvidence: "re_123",
+  resolution: "reconciled_succeeded", // or reconciled_failed, reconciled_rolled_back
+  providerReceiptId: "re_123",
+  notes: "Matched in Stripe before resolving.",
+});
+```
+
+Python: `rail.claim(action_id, claim_ttl_seconds=300)`, `rail.list_reconciliation(approver_key)`, and `rail.reconcile(action_id, "reconciled_succeeded", approver_key=approver_key, owner="finance", provider_evidence="re_123")`.
+
+MCP: set `ONCERAIL_APPROVER_KEY` and call `list_reconciliation` or `reconcile_action`. `claim_action` accepts optional `claim_ttl_seconds`.
+
 ## Links
 
 - Live sandbox (no signup): [https://oncerail.com](https://oncerail.com)
