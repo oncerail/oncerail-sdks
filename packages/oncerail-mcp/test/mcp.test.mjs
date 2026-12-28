@@ -20,8 +20,8 @@ test("initialize and tools/list expose the manifest tools including claim_action
   assert.equal(init.result.protocolVersion, "2025-03-26");
   assert.equal(init.result.serverInfo.name, "oncerail");
   const list = await s.handle({ jsonrpc: "2.0", id: 2, method: "tools/list" });
-  assert.deepEqual(list.result.tools.map((t) => t.name), ["check_action", "wait_for_approval", "claim_action", "commit_action", "rollback_action", "get_action_receipt", "list_reconciliation", "reconcile_action"]);
-  assert.deepEqual(TOOLS[0].inputSchema.required, ["idempotency_key", "agent_id", "action_type", "target_ref", "summary"]);
+  assert.deepEqual(list.result.tools.map((t) => t.name), ["create_sandbox_workspace", "check_action", "wait_for_approval", "claim_action", "commit_action", "rollback_action", "get_action_receipt", "list_reconciliation", "reconcile_action"]);
+  assert.deepEqual(TOOLS.find((t) => t.name === "check_action").inputSchema.required, ["idempotency_key", "agent_id", "action_type", "target_ref", "summary"]);
   assert.equal(await s.handle({ jsonrpc: "2.0", method: "notifications/initialized" }), null);
 });
 
@@ -90,7 +90,7 @@ test("stdio transport answers newline-delimited JSON-RPC", async () => {
   child.kill();
   assert.equal(lines.length, 2);
   assert.equal(JSON.parse(lines[0]).result.protocolVersion, "2025-06-18");
-  assert.equal(JSON.parse(lines[1]).result.tools.length, 8);
+  assert.equal(JSON.parse(lines[1]).result.tools.length, 9);
 });
 
 test("claim_action posts to /v1/actions/{id}/claim", async () => {
@@ -155,4 +155,50 @@ test("check_action accepts optional mode enforce|shadow and forwards it", async 
   const bad = await s.handle({ jsonrpc: "2.0", id: 22, method: "tools/call", params: { name: "check_action", arguments: { ...base, mode: "audit" } } });
   assert.equal(bad.result.isError, true);
   assert.equal(m.calls.length, 2);
+});
+
+test("stdio initialize and tools/list succeed with no OnceRail keys in the environment", async () => {
+  const env = { ...process.env };
+  delete env.ONCERAIL_API_KEY;
+  delete env.ONCERAIL_APPROVER_KEY;
+  delete env.ONCERAIL_BASE_URL;
+  const child = spawn(process.execPath, [new URL("../src/index.js", import.meta.url).pathname], { stdio: ["pipe", "pipe", "inherit"], env });
+  const lines = [];
+  let buf = "";
+  child.stdout.on("data", (d) => {
+    buf += d.toString();
+    let i;
+    while ((i = buf.indexOf("\n")) >= 0) { lines.push(buf.slice(0, i)); buf = buf.slice(i + 1); }
+  });
+  child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "inspector", version: "1" } } }) + "\n");
+  child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+  child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }) + "\n");
+  const deadline = Date.now() + 5000;
+  while (lines.length < 2 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));
+  child.stdin.end();
+  const exited = await new Promise((resolve) => { const t = setTimeout(() => { child.kill(); resolve(null); }, 3000); child.on("exit", (code) => { clearTimeout(t); resolve(code); }); });
+  assert.equal(exited, 0);
+  assert.equal(lines.length, 2);
+  const init = JSON.parse(lines[0]);
+  assert.equal(init.result.serverInfo.name, "oncerail");
+  const tools = JSON.parse(lines[1]).result.tools;
+  assert.equal(tools.length, 9);
+  for (const t of tools) {
+    assert.equal(typeof t.description, "string");
+    assert.ok(t.description.length > 40, t.name);
+    assert.equal(t.inputSchema.type, "object");
+  }
+});
+
+test("create_sandbox_workspace mints a workspace without sending an Authorization header", async () => {
+  const prev = process.env.ONCERAIL_API_KEY;
+  delete process.env.ONCERAIL_API_KEY;
+  const m = mockFetch(() => ({ status: 201, body: { workspace_id: "ws_1", agent_key: "ak_1", approver_key: "pk_1" } }));
+  const s = createServer({ fetch: m.fetch });
+  const res = await s.handle({ jsonrpc: "2.0", id: 20, method: "tools/call", params: { name: "create_sandbox_workspace", arguments: {} } });
+  assert.equal(res.result.isError, false);
+  assert.equal(res.result.structuredContent.workspace_id, "ws_1");
+  assert.deepEqual(m.calls.map((c) => [c.method, c.url]), [["POST", "https://oncerail.com/v1/sandbox/session"]]);
+  assert.equal(m.calls[0].headers.authorization, undefined);
+  if (prev !== undefined) process.env.ONCERAIL_API_KEY = prev;
 });

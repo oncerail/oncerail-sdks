@@ -73,6 +73,21 @@ MCP: set `ONCERAIL_APPROVER_KEY` and call `list_reconciliation` or `reconcile_ac
 - OpenAPI spec: [https://oncerail.com/docs/openapi.json](https://oncerail.com/docs/openapi.json)
 - HumanLayer migration guide: [https://oncerail.com/migrate/humanlayer](https://oncerail.com/migrate/humanlayer)
 
+## Run the stdio MCP server in Docker
+
+The root [`Dockerfile`](Dockerfile) builds a minimal `node:22-alpine` image that runs [`packages/oncerail-mcp`](packages/oncerail-mcp) over stdio as a non-root user. MCP directories and inspectors can use it to start the server and read its tool list.
+
+```bash
+docker build -t oncerail-mcp .
+docker run -i --rm -e ONCERAIL_API_KEY=<agent_key> -e ONCERAIL_APPROVER_KEY=<approver_key> oncerail-mcp
+```
+
+`initialize` and `tools/list` work without any key, so inspection succeeds before keys are configured. `create_sandbox_workspace` also needs no key. Other tool calls need `ONCERAIL_API_KEY`, and `list_reconciliation` and `reconcile_action` need `ONCERAIL_APPROVER_KEY`.
+
+## Security
+
+See [SECURITY.md](SECURITY.md) to report a vulnerability privately to `security@oncerail.com`.
+
 ## License
 
 MIT

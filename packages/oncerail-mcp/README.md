@@ -4,12 +4,15 @@ Stdio MCP server for [OnceRail](https://oncerail.com), the action ledger for AI 
 
 | Tool | What it does | API call |
 | --- | --- | --- |
+| `create_sandbox_workspace` | Mint a fresh sandbox workspace with no API key. Returns `workspace_id`, `agent_key`, and `approver_key`. | `POST /v1/sandbox/session` |
 | `check_action` | Lock an agent side effect before executing it. Returns `proceed`, `duplicate`, `awaiting_approval`, or `denied`. | `POST /v1/actions/check` |
 | `wait_for_approval` | Poll an action until a human decision is recorded or the approval expires. | `GET /v1/actions/{action_id}` |
 | `claim_action` | Claim the single-use `commit_token` for a human-approved action. Poll `get_action_receipt` until status is `approved`, then claim once. A second claim returns a conflict. | `POST /v1/actions/{action_id}/claim` |
 | `commit_action` | Record the provider receipt after the side effect. The `commit_token` is single-use. | `POST /v1/actions/{action_id}/commit` |
 | `rollback_action` | Record reversal proof and mark a committed action `rolled_back`. Needs the `rollback_token` from commit. | `POST /v1/actions/{action_id}/rollback` |
 | `get_action_receipt` | Return the action, provider receipt, and hash-chained audit events. | `GET /v1/actions/{action_id}` |
+| `list_reconciliation` | List the workspace actions in `needs_reconciliation`. Needs `ONCERAIL_APPROVER_KEY`. | `GET /v1/reconciliation` |
+| `reconcile_action` | Resolve a `needs_reconciliation` action. Needs `ONCERAIL_APPROVER_KEY`. | `POST /v1/actions/{action_id}/reconcile` |
 
 Zero runtime dependencies. Requires Node.js 18 or newer.
 
