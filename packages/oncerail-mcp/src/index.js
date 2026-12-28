@@ -19,8 +19,17 @@ export const SUPPORTED_PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
 export const TOOLS = [
   {
+    name: "create_sandbox_workspace",
+    description: "Mint a fresh sandbox workspace with no API key. Returns workspace_id, agent_key, approver_key, and the next step: check_action, claim_action, provider call, then commit_action. Rate-limited like POST /v1/sandbox/session. The stdio server keeps using ONCERAIL_API_KEY and ONCERAIL_APPROVER_KEY from its environment, so configure the returned keys in the MCP client to use the new workspace.",
+    inputSchema: {
+      type: "object",
+      properties: {},
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  },
+  {
     name: "check_action",
-    description: "Lock an agent side effect before executing it. Returns proceed, duplicate, awaiting_approval, or denied. Pass mode: shadow to record the policy decision without blocking.",
+    description: "Lock an agent side effect before executing it. Returns proceed, duplicate, awaiting_approval, or denied. Pass mode: shadow to record the policy decision without blocking (shadow checks report shadow_allowed). amount and recipient_count in metadata decide whether an action can be auto-approved. Requires ONCERAIL_API_KEY.",
     inputSchema: {
       type: "object",
       required: ["idempotency_key", "agent_id", "action_type", "target_ref", "summary"],
@@ -38,19 +47,19 @@ export const TOOLS = [
   },
   {
     name: "wait_for_approval",
-    description: "Poll an action until a human decision is recorded or the approval expires. Approvals are bound to the canonical payload_hash and require the workspace approver key.",
+    description: "Poll an action until it leaves awaiting_approval (a human decision is recorded or the approval expires) or timeout_ms elapses (default 30000, capped at 120000). Returns the current action state, approval_state, and receipt. Approvals are bound to the canonical payload_hash. Requires ONCERAIL_API_KEY.",
     inputSchema: {
       type: "object",
       required: ["action_id"],
       properties: {
         action_id: { type: "string" },
-        timeout_ms: { type: "integer", default: 30000 },
+        timeout_ms: { type: "integer", minimum: 0, maximum: 120000, default: 30000, description: "Optional. How long to keep polling, in milliseconds. Default 30000, capped at 120000." },
       },
     },
   },
   {
     name: "claim_action",
-    description: "Claim the single-use commit_token for a human-approved action. Poll get_action_receipt until status is approved, then claim once. A second claim returns a conflict. Optional claim_ttl_seconds (integer 1 to 86400) sets how long the claim stays open before an uncommitted action moves to needs_reconciliation.",
+    description: "Claim the single-use commit_token for a locked action. Auto-approved actions can be claimed immediately. After human approval, poll wait_for_approval or get_action_receipt until status is approved, then claim once. A second claim returns a conflict. Optional claim_ttl_seconds (integer 1 to 86400, default 300) sets how long the claim stays open before an uncommitted action moves to needs_reconciliation. Requires ONCERAIL_API_KEY.",
     inputSchema: {
       type: "object",
       required: ["action_id"],
@@ -63,7 +72,7 @@ export const TOOLS = [
   },
   {
     name: "commit_action",
-    description: "Commit a locked action with the provider receipt after the side effect succeeds or fails. The commit_token is single-use.",
+    description: "Commit a locked action with the provider receipt after the side effect succeeds or fails. Requires the single-use commit_token and the canonical payload_hash from check. Returns the rollback_token used by rollback_action. Requires ONCERAIL_API_KEY.",
     inputSchema: {
       type: "object",
       required: ["action_id", "commit_token", "outcome", "provider_receipt_id"],
@@ -80,7 +89,7 @@ export const TOOLS = [
   },
   {
     name: "rollback_action",
-    description: "Record reversal proof and mark a committed action as rolled_back. Requires the rollback_token returned by commit.",
+    description: "Record reversal proof and mark a committed action as rolled_back. Requires the rollback_token returned by commit_action. Requires ONCERAIL_API_KEY.",
     inputSchema: {
       type: "object",
       required: ["action_id", "reversal_proof", "rollback_token"],
@@ -94,7 +103,7 @@ export const TOOLS = [
   },
   {
     name: "get_action_receipt",
-    description: "Return the action, provider receipt, and tamper-evident hash-chained audit events.",
+    description: "Return one action by action_id: its current status, provider receipt, receipt_url, and tamper-evident hash-chained audit events. Use it to poll for approval or to show the receipt after commit. Requires ONCERAIL_API_KEY.",
     inputSchema: {
       type: "object",
       required: ["action_id"],
@@ -103,7 +112,7 @@ export const TOOLS = [
   },
   {
     name: "list_reconciliation",
-    description: "List actions in needs_reconciliation. Requires ONCERAIL_APPROVER_KEY. Agent keys receive HTTP 403.",
+    description: "List the workspace actions in needs_reconciliation (claimed actions that were never committed before the claim expired). Requires ONCERAIL_APPROVER_KEY. Agent keys receive HTTP 403.",
     inputSchema: {
       type: "object",
       properties: {},
@@ -111,7 +120,7 @@ export const TOOLS = [
   },
   {
     name: "reconcile_action",
-    description: "Resolve a needs_reconciliation action. Requires ONCERAIL_APPROVER_KEY. resolution must be reconciled_succeeded, reconciled_failed, or reconciled_rolled_back.",
+    description: "Resolve a needs_reconciliation action after checking the provider outcome. Requires ONCERAIL_APPROVER_KEY. resolution must be reconciled_succeeded, reconciled_failed, or reconciled_rolled_back; owner and provider_evidence record who resolved it and what the provider showed.",
     inputSchema: {
       type: "object",
       required: ["action_id", "resolution"],
@@ -186,8 +195,21 @@ export function createServer(options = {}) {
     };
   }
 
+  async function createSandboxWorkspace() {
+    const res = await fetchImpl(baseUrl + "/v1/sandbox/session", {
+      method: "POST",
+      headers: { accept: "application/json", "user-agent": `oncerail-mcp-server/${SERVER_VERSION}` },
+    });
+    const text = await res.text();
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch { data = { message: text }; }
+    return toolResult({ ok: res.ok, status: res.status, data });
+  }
+
   async function callTool(name, args = {}) {
     switch (name) {
+      case "create_sandbox_workspace":
+        return createSandboxWorkspace();
       case "check_action": {
         if (args.mode !== undefined && args.mode !== "enforce" && args.mode !== "shadow") {
           return toolResult({ ok: false, status: 400, data: { error: "invalid_mode", message: 'mode must be "enforce" or "shadow".' } });
