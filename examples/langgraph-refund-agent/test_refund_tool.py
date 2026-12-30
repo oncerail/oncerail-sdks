@@ -80,11 +80,10 @@ class MockLedger:
             return 200, {"status": "awaiting_approval", "action_id": aid, "approval_id": a["approval_id"],
                          "payload_hash": a["payload_hash"], "expires_at": "2026-12-27T00:00:00.000Z",
                          "policy_reason": "Human approval required: amount >= 100."}
-        a["commit_token"] = "oct_%d" % self.seq
-        return 200, {"status": "proceed", "action_id": aid, "commit_token": a["commit_token"], "payload_hash": a["payload_hash"]}
+        return 200, {"status": "proceed", "action_id": aid, "payload_hash": a["payload_hash"]}
 
     def _claim(self, a):
-        if a["status"] != "approved" or a["claimed"]:
+        if a["status"] not in ("approved", "locked") or a["claimed"]:
             return 409, {"error": "claim_conflict", "message": "Action is not approved or the token was already claimed."}
         a["claimed"] = True
         a["status"] = "locked"
@@ -93,7 +92,7 @@ class MockLedger:
                      "payload_hash": a["payload_hash"], "expires_at": None}
 
     def _commit(self, a, body):
-        if a["status"] != "locked" or body.get("commit_token") != a["commit_token"]:
+        if a["status"] != "locked" or not a["claimed"] or body.get("commit_token") != a["commit_token"]:
             return 409, {"error": "invalid_commit_token", "message": "Commit token is invalid or already used."}
         if body.get("payload_hash") != a["payload_hash"]:
             return 409, {"error": "payload_hash_mismatch", "message": "payload_hash does not match the locked action."}
@@ -172,7 +171,7 @@ class RefundToolTests(unittest.TestCase):
         self.assertEqual(commits[0]["payload_hash"], out["payload_hash"])
         self.assertEqual(commits[0]["outcome"], "succeeded")
         self.assertEqual(commits[0]["provider_receipt_id"], "re_ch_proceed_1")
-        self.assertTrue(commits[0]["commit_token"].startswith("oct_"))
+        self.assertTrue(commits[0]["commit_token"].startswith("oct_claim_"))
 
     def test_duplicate_retry_returns_original_receipt_without_second_refund(self):
         first = safe_stripe_refund(self.client, "ch_retry", 25, refund_fn=self.stripe)

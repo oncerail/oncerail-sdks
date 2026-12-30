@@ -7,7 +7,7 @@
  *
  * Flow for issueStripeRefund:
  *   check(idempotency_key = "refund_<chargeId>")
- *   proceed           -> Stripe refund -> commit(commit_token, payload_hash, provider receipt)
+ *   proceed           -> claim -> Stripe refund -> commit(commit_token, payload_hash, provider receipt)
  *   duplicate         -> return the original receipt, Stripe is not called again
  *   awaiting_approval -> return actionId + approvalUrl so the run can pause
  *   denied            -> return the policy denial, Stripe is not called
@@ -107,16 +107,34 @@ export function createRefundGuard({ client, refund, agentId = "vercel-ai-sdk-ref
     const base = { executed: false, actionId: check.action_id, payloadHash: check.payload_hash, idempotencyKey };
 
     switch (check.status) {
-      case "proceed":
+      case "proceed": {
+        let claimed;
+        try {
+          claimed = await rail.claim(check.action_id);
+        } catch (error) {
+          if (error instanceof OnceRailError && error.status === 409) {
+            const latest = await rail.getAction(check.action_id);
+            return {
+              ...base,
+              status: "claim_conflict",
+              actionStatus: latest.status,
+              providerReceiptId: latest.provider_receipt_id ?? null,
+              reason: "Commit token already claimed or not claimable; refund not executed.",
+            };
+          }
+          throw error;
+        }
+        if (!claimed?.commit_token) return { ...base, status: "claim_conflict", reason: "claim did not return a commit_token" };
         return executeAndCommit(rail, refund, {
           actionId: check.action_id,
-          commitToken: check.commit_token,
-          payloadHash: check.payload_hash,
+          commitToken: claimed.commit_token,
+          payloadHash: claimed.payload_hash ?? check.payload_hash,
           chargeId,
           amount,
           currency,
           via: "proceed",
         });
+      }
       case "duplicate": {
         const out = {
           ...base,

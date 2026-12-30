@@ -260,7 +260,7 @@
         "sendBody": true,
         "contentType": "json",
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({\n  commit_token: $('OnceRail Check').item.json.commit_token,\n  payload_hash: $('OnceRail Check').item.json.payload_hash,\n  outcome: ($json.statusCode >= 200 && $json.statusCode < 300 && $json.body && $json.body.id) ? 'succeeded' : 'failed',\n  provider_receipt_id: ($json.body && $json.body.id) ? $json.body.id : ('stripe_error_' + $json.statusCode)\n}) }}",
+        "jsonBody": "={{ JSON.stringify({\n  commit_token: $('OnceRail Claim (auto)').item.json.body.commit_token,\n  payload_hash: $('OnceRail Check').item.json.payload_hash,\n  outcome: ($json.statusCode >= 200 && $json.statusCode < 300 && $json.body && $json.body.id) ? 'succeeded' : 'failed',\n  provider_receipt_id: ($json.body && $json.body.id) ? $json.body.id : ('stripe_error_' + $json.statusCode)\n}) }}",
         "options": {}
       },
       "id": "0c3a1e00-0000-4000-8000-000000000006",
@@ -600,7 +600,7 @@
         "sendBody": true,
         "contentType": "json",
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({}) }}",
+        "jsonBody": "={{ JSON.stringify({ payload_hash: $('OnceRail Check').item.json.payload_hash }) }}",
         "options": {
           "response": {
             "response": {
@@ -996,6 +996,96 @@
         1320,
         700
       ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://oncerail.com/v1/actions/' + $('OnceRail Check').item.json.action_id + '/claim' }}",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.ONCERAIL_AGENT_KEY }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ payload_hash: $('OnceRail Check').item.json.payload_hash }) }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "0c3a1e00-0000-4000-8000-000000000026",
+      "name": "OnceRail Claim (auto)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        900,
+        -240
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "claim-ok",
+              "leftValue": "={{ $json.statusCode }}",
+              "rightValue": 200,
+              "operator": {
+                "type": "number",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "0c3a1e00-0000-4000-8000-000000000027",
+      "name": "Claim won? (auto)",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1120,
+        -240
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ result: 'claim_not_won', executed: false, action_id: $('OnceRail Check').item.json.action_id, http_status: $json.statusCode }) }}",
+        "options": {
+          "responseCode": 409
+        }
+      },
+      "id": "0c3a1e00-0000-4000-8000-000000000028",
+      "name": "Respond: claim lost",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1340,
+        -240
+      ]
     }
   ],
   "connections": {
@@ -1036,7 +1126,7 @@
       "main": [
         [
           {
-            "node": "Stripe Refund",
+            "node": "OnceRail Claim (auto)",
             "type": "main",
             "index": 0
           }
@@ -1229,6 +1319,35 @@
         [
           {
             "node": "Respond: denied",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OnceRail Claim (auto)": {
+      "main": [
+        [
+          {
+            "node": "Claim won? (auto)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim won? (auto)": {
+      "main": [
+        [
+          {
+            "node": "Stripe Refund",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond: claim lost",
             "type": "main",
             "index": 0
           }

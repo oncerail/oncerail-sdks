@@ -4,7 +4,7 @@ Drop-in guard for a LangGraph Stripe refund tool. `safe_stripe_refund` checks On
 
 | Check result | What the tool returns |
 | --- | --- |
-| `proceed` | Calls Stripe once, commits `commit_token` + `payload_hash` + the Stripe refund id, returns `executed` |
+| `proceed` | Claims the action, calls Stripe once, commits `commit_token` + `payload_hash` + the Stripe refund id, returns `executed` |
 | `duplicate` | Returns the original `provider_receipt_id`; Stripe is not called again |
 | `awaiting_approval` | Returns `interrupt: true`, `action_id`, and `approval_url`; Stripe is not called |
 | `denied` | Returns `denied` with the policy reason (or raises `PolicyDenied` with `raise_on_denied=True`) |

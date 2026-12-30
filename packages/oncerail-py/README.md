@@ -5,8 +5,8 @@ Python client for [OnceRail](https://oncerail.com), the action ledger for AI age
 OnceRail sits around an agent's side effects (Stripe refunds, email sends, CRM updates, MCP tool calls):
 
 1. **Check** locks the `idempotency_key` and applies policy: `proceed`, `duplicate`, `awaiting_approval`, or `denied`.
-2. The agent runs the provider call **only** on `proceed` (or after a human approval).
-3. **Commit** stores the provider receipt and burns the single-use `commit_token`. A successful commit returns a `rollback_token`.
+2. The agent claims the action with `claim(action_id)` and runs the provider call **only** after a successful claim (following `proceed` or a human approval).
+3. **Commit** sends the `commit_token` returned by the claim, stores the provider receipt and burns that token. A successful commit returns a `rollback_token`.
 4. **Rollback** records reversal proof with that `rollback_token`.
 
 Zero runtime dependencies. Uses `urllib.request` and `json`. Python 3.8+.

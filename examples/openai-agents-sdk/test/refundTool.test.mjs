@@ -38,8 +38,7 @@ function createLedger() {
       a.approval_id = `apr_${seq}`;
       return { body: { status: "awaiting_approval", action_id: a.action_id, approval_id: a.approval_id, payload_hash: a.payload_hash, expires_at: "2026-12-27T00:00:00.000Z", policy_reason: "Human approval required: amount >= 100." } };
     }
-    a.commit_token = `oct_${seq}`;
-    return { body: { status: "proceed", action_id: a.action_id, commit_token: a.commit_token, payload_hash: a.payload_hash } };
+    return { body: { status: "proceed", action_id: a.action_id, payload_hash: a.payload_hash } };
   }
 
   function route(method, path, body) {
@@ -50,14 +49,14 @@ function createLedger() {
     if (!a) return { status: 404, body: { error: "not_found" } };
     if (method === "GET" && !m[2]) return { body: { ...a, audit_events: [], hash_chain_valid: true } };
     if (method === "POST" && m[2] === "claim") {
-      if (a.status !== "approved" || a.claimed) return conflict("claim_conflict", "Action is not approved or the token was already claimed.");
+      if ((a.status !== "approved" && a.status !== "locked") || a.claimed) return conflict("claim_conflict", "Action is not claimable or the token was already claimed.");
       a.claimed = true;
       a.status = "locked";
       a.commit_token = `oct_claim_${a.action_id}`;
       return { body: { action_id: a.action_id, status: "proceed", commit_token: a.commit_token, payload_hash: a.payload_hash, expires_at: null } };
     }
     if (method === "POST" && m[2] === "commit") {
-      if (a.status !== "locked" || body.commit_token !== a.commit_token) return conflict("invalid_commit_token", "Commit token is invalid or already used.");
+      if (a.status !== "locked" || !a.claimed || body.commit_token !== a.commit_token) return conflict("invalid_commit_token", "Commit token is invalid or already used.");
       if (body.payload_hash !== a.payload_hash) return conflict("payload_hash_mismatch", "payload_hash does not match the locked action.");
       a.status = body.outcome === "succeeded" ? "committed" : "failed";
       a.provider_receipt_id = body.provider_receipt_id;
@@ -124,7 +123,7 @@ test("proceed: refunds once and commits the Stripe receipt", async () => {
   assert.equal(commits[0].payload_hash, out.payloadHash);
   assert.equal(commits[0].outcome, "succeeded");
   assert.equal(commits[0].provider_receipt_id, "re_ch_proceed_1");
-  assert.ok(commits[0].commit_token.startsWith("oct_"));
+  assert.ok(commits[0].commit_token.startsWith("oct_claim_"));
 });
 
 test("duplicate retry: returns the original receipt without refunding twice", async () => {

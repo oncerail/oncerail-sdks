@@ -31,7 +31,8 @@ The **Refund Request** webhook is the trigger. To drive the flow from an AI Agen
 
 | Check status | Branch | Result |
 | --- | --- | --- |
-| `proceed` | **Stripe Refund** (`POST https://api.stripe.com/v1/refunds`, with Stripe `Idempotency-Key: oncerail_<action_id>`), then **OnceRail Commit** | `POST /v1/actions/{action_id}/commit` with `commit_token`, `payload_hash`, `outcome`, and `provider_receipt_id` (the Stripe refund id `re_...`). Responds `200` with the receipt. If Stripe returns an error, the commit records `outcome: "failed"`. |
+| `proceed` | **OnceRail Claim (auto)** calls `POST /v1/actions/{action_id}/claim` with the `payload_hash` returned by check. Only if **Claim won? (auto)** sees a successful claim does the workflow continue to **Stripe Refund** (`POST https://api.stripe.com/v1/refunds`, with Stripe `Idempotency-Key: oncerail_<action_id>`), then **OnceRail Commit** | `POST /v1/actions/{action_id}/commit` with `commit_token`, `payload_hash`, `outcome`, and `provider_receipt_id` (the Stripe refund id `re_...`). Responds `200` with the receipt. If Stripe returns an error, the commit records `outcome: "failed"`. |
+| `proceed`, claim failed | **Respond: claim lost** | Responds `409`. Stripe is not called. |
 | `duplicate` | **Existing receipt (no second refund)** | Stripe is not called. Responds `200` with the original `action_id`, `action_status`, and `provider_receipt_id`. |
 | `awaiting_approval` | **Approval pending (link for human)** | Responds `202` immediately with `approval_url` (`https://oncerail.com/approvals/<action_id>`) and the `payload_hash`. The workflow then waits 30 seconds between polls of `GET /v1/actions/{action_id}` until the action is `approved`, `rejected`, or the approval expires. |
 | `denied` | **Log policy denial** | Stops without calling Stripe and responds `403` with `policy_reason`. |
@@ -41,7 +42,7 @@ The **Refund Request** webhook is the trigger. To drive the flow from an AI Agen
 
 - A human approves or rejects at the approval URL using the separate **approver** key. The agent key cannot decide: `POST /v1/actions/{id}/decision` with the agent key returns `403`.
 - The approval is bound to the `payload_hash` returned by check. If the amount or other hashed parameters change, the decision or commit is rejected with `409 payload_hash_mismatch`.
-- After approval, **OnceRail Claim** calls `POST /v1/actions/{action_id}/claim` with the agent key. It returns the single-use `commit_token`. A second or concurrent claim returns `409`; **Claim won?** then routes to **Log claim lost (409)** and does not refund.
+- After approval, **OnceRail Claim** calls `POST /v1/actions/{action_id}/claim` with the agent key and the `payload_hash` returned by check. It returns the single-use `commit_token`. A second or concurrent claim returns `409`; **Claim won?** then routes to **Log claim lost (409)** and does not refund.
 - The winning claim continues to **Stripe Refund (approved)** and **OnceRail Commit (approved)**, which commits the claimed `commit_token` and `payload_hash`.
 - If the approval is rejected or expires, **Log rejected or expired** stops the workflow without refunding.
 - The caller already received the `202` response, so the approval branch writes its result to the execution log instead of responding again. Inspect it in n8n **Executions**, or fetch `GET /v1/actions/{action_id}`.

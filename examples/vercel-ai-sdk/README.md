@@ -4,7 +4,7 @@ Drop-in guard for a Vercel AI SDK Stripe refund tool. It checks OnceRail with th
 
 | Check result | What `execute` returns |
 | --- | --- |
-| `proceed` | Calls Stripe once, commits the Stripe refund id, returns `executed` |
+| `proceed` | Claims the action, calls Stripe once, commits the Stripe refund id, returns `executed` |
 | `duplicate` | Returns the original `providerReceiptId`; Stripe is not called again |
 | `awaiting_approval` | Returns `actionId` and `approvalUrl` so your app can pause; Stripe is not called |
 | `denied` | Returns `denied` with the policy reason; Stripe is not called |

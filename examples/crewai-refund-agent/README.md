@@ -4,7 +4,7 @@ Drop-in guard for a CrewAI Stripe refund tool. `OnceRailStripeRefundTool` checks
 
 | Check result | What the tool returns (JSON string from `_run`) |
 | --- | --- |
-| `proceed` | Calls Stripe once, commits the Stripe refund id, returns `executed` |
+| `proceed` | Claims the action, calls Stripe once, commits the Stripe refund id, returns `executed` |
 | `duplicate` | Returns the original `provider_receipt_id`; Stripe is not called again |
 | `awaiting_approval` | Pause payload with `action_id` and `approval_url`; Stripe is not called |
 | `denied` | `denied` with the policy reason (or raises `PolicyDenied` if `raise_on_denied=True`) |

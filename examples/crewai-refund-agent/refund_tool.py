@@ -181,9 +181,25 @@ def _check_and_refund(
     base = {"executed": False, "action_id": check.get("action_id"), "payload_hash": check.get("payload_hash"), "idempotency_key": key}
 
     if status == "proceed":
+        action_id = check["action_id"]
+        try:
+            claimed = client.claim(action_id)
+        except OnceRailError as error:
+            if error.status == 409:
+                latest = client.get_action(action_id)
+                return dict(
+                    base,
+                    status="claim_conflict",
+                    action_status=latest.get("status"),
+                    provider_receipt_id=latest.get("provider_receipt_id"),
+                    reason="Commit token already claimed or not claimable; refund not executed.",
+                )
+            raise
+        if not claimed.get("commit_token"):
+            return dict(base, status="claim_conflict", reason="claim did not return a commit_token")
         return _execute_and_commit(
             client, refund_fn,
-            action_id=check["action_id"], commit_token=check["commit_token"], payload_hash=check["payload_hash"],
+            action_id=action_id, commit_token=claimed["commit_token"], payload_hash=claimed.get("payload_hash") or check["payload_hash"],
             charge_id=charge_id, amount=amount, currency=currency, via="proceed",
         )
 
