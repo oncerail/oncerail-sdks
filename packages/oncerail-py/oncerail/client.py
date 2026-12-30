@@ -25,7 +25,7 @@ DEFAULT_TIMEOUT_SECONDS = 5.0
 _logger = logging.getLogger("oncerail")
 
 DEFAULT_BASE_URL = "https://oncerail.com"
-VERSION = "0.1.0"
+VERSION = "0.1.2"
 
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 _SENSITIVE_HEADERS = frozenset({"authorization", "x-oncerail-key"})
@@ -358,19 +358,31 @@ class OnceRail:
         qs = ("?" + urllib.parse.urlencode(q)) if q else ""
         return self._request("GET", "/v1/actions" + qs)
 
-    def claim(self, action_id: str, claim_ttl_seconds: Optional[int] = None) -> Dict[str, Any]:
+    def claim(
+        self,
+        action_id: str,
+        claim_ttl_seconds: Optional[int] = None,
+        payload_hash: Optional[str] = None,
+    ) -> Dict[str, Any]:
         """POST /v1/actions/{id}/claim.
 
-        After a human approves a gated action, poll GET /v1/actions/{id} until status is
-        "approved", then claim the single-use commit_token once with the agent key.
+        Claim requires the canonical payload_hash from check. After proceed, or after a human
+        approves a gated action, claim the single-use commit_token once with the agent key.
         Returns {action_id, status: "proceed", commit_token, payload_hash, expires_at, claim_expires_at}.
-        HTTP 409 if the action is not approved or the token was already claimed.
+        HTTP 409 if the action is not claimable, the token was already claimed, or payload_hash differs.
 
         claim_ttl_seconds is optional. When set, it is sent as claim_ttl_seconds (integer 1..86400).
         If claim succeeds and commit never arrives, the action moves to needs_reconciliation
         after claim_expires_at. The default claim TTL is 300 seconds.
         """
-        body = None if claim_ttl_seconds is None else {"claim_ttl_seconds": claim_ttl_seconds}
+        if not payload_hash:
+            stored = self.get_action(action_id)
+            payload_hash = stored.get("payload_hash") if isinstance(stored, dict) else None
+        if not payload_hash:
+            raise ValueError("OnceRail: the stored action did not include a payload_hash.")
+        body = {"payload_hash": payload_hash}
+        if claim_ttl_seconds is not None:
+            body["claim_ttl_seconds"] = claim_ttl_seconds
         return self._request("POST", "/v1/actions/%s/claim" % urllib.parse.quote(action_id, safe=""), body)
 
     def decide(self, action_id: str, decision: str, actor: str, payload_hash: str, approver_key: str) -> Dict[str, Any]:
@@ -513,7 +525,20 @@ class OnceRail:
         opts = dict(commit_failure_on_error=commit_failure_on_error, receipt_id=receipt_id)
 
         if st == "proceed":
-            return self._execute(check["action_id"], check["commit_token"], check["payload_hash"], check, fn, **opts)
+            return self._claim_and_execute(
+                check["action_id"],
+                check["payload_hash"],
+                check,
+                fn,
+                commit_token,
+                opts,
+                {
+                    "executed": False,
+                    "action_id": check["action_id"],
+                    "payload_hash": check.get("payload_hash"),
+                    "check": check,
+                },
+            )
 
         if st == "denied":
             return {
@@ -600,7 +625,7 @@ class OnceRail:
         if commit_token:
             return self._execute(action_id, commit_token, payload_hash, check, fn, **opts)
         try:
-            claimed = self.claim(action_id)
+            claimed = self.claim(action_id, payload_hash=payload_hash)
         except OnceRailError as error:
             if error.status == 409:
                 return dict(skipped, status="duplicate", reason=str(error))
@@ -620,6 +645,14 @@ class OnceRail:
     def _execute_shadow(self, check, fn, commit_failure_on_error=False, receipt_id=None):
         """Shadow mode never blocks. With a commit_token the action is committed as usual; without one fn runs uncommitted."""
         token = check.get("commit_token")
+        if not (isinstance(token, str) and token) and check.get("action_id") and check.get("payload_hash"):
+            try:
+                claimed = self.claim(check["action_id"], payload_hash=check.get("payload_hash"))
+            except OnceRailError:
+                claimed = None
+            token = claimed.get("commit_token") if isinstance(claimed, dict) else None
+            if isinstance(token, str) and token:
+                check = dict(check, commit_token=token, payload_hash=claimed.get("payload_hash") or check.get("payload_hash"))
         if isinstance(token, str) and token:
             out = self._execute(check["action_id"], token, check.get("payload_hash"), check, fn,
                                 commit_failure_on_error=commit_failure_on_error, receipt_id=receipt_id)
@@ -756,9 +789,14 @@ class AsyncOnceRailClient:
     async def check(self, *args, **kwargs):
         return await self._call(self._sync.check, *args, **kwargs)
 
-    async def claim(self, action_id: str, claim_ttl_seconds: Optional[int] = None) -> Dict[str, Any]:
+    async def claim(
+        self,
+        action_id: str,
+        claim_ttl_seconds: Optional[int] = None,
+        payload_hash: Optional[str] = None,
+    ) -> Dict[str, Any]:
         """POST /v1/actions/{id}/claim. Same contract as OnceRailClient.claim."""
-        return await self._call(self._sync.claim, action_id, claim_ttl_seconds)
+        return await self._call(self._sync.claim, action_id, claim_ttl_seconds, payload_hash)
 
     async def list_reconciliation(self, approver_key: Optional[str] = None) -> Dict[str, Any]:
         """GET /v1/reconciliation. Same contract as OnceRailClient.list_reconciliation."""
