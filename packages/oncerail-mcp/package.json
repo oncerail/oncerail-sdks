@@ -1,6 +1,6 @@
 {
   "name": "@oncerail/mcp-server",
-  "version": "0.1.0",
+  "version": "0.1.2",
   "description": "Stdio MCP server for OnceRail, the action ledger for AI agents. Maps check_action, wait_for_approval, claim_action, commit_action, rollback_action and get_action_receipt to https://oncerail.com/v1.",
   "keywords": [
     "oncerail",

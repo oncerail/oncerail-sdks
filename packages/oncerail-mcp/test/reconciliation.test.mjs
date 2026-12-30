@@ -35,8 +35,8 @@ test("claim_action forwards optional claim_ttl_seconds", async () => {
   const m = mockFetch(() => ({ body: { action_id: "act_9", status: "proceed", commit_token: "oct_claimed", payload_hash: "h9" } }));
   const s = createServer({ apiKey: "agent", fetch: m.fetch });
   await s.handle({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "claim_action", arguments: { action_id: "act_9", claim_ttl_seconds: 45 } } });
-  assert.equal(m.calls[0].url, "https://oncerail.com/v1/actions/act_9/claim");
-  assert.deepEqual(m.calls[0].body, { claim_ttl_seconds: 45 });
+  assert.equal(m.calls[1].url, "https://oncerail.com/v1/actions/act_9/claim");
+  assert.deepEqual(m.calls[1].body, { payload_hash: "h9", claim_ttl_seconds: 45 });
   assert.equal(m.calls[0].headers.authorization, "Bearer agent");
 });
 

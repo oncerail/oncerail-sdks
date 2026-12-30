@@ -14,7 +14,7 @@ import readline from "node:readline";
 import { pathToFileURL } from "node:url";
 
 export const SERVER_NAME = "oncerail";
-export const SERVER_VERSION = "0.1.0";
+export const SERVER_VERSION = "0.1.2";
 export const SUPPORTED_PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
 export const TOOLS = [
@@ -40,6 +40,7 @@ export const TOOLS = [
         target_ref: { type: "string" },
         summary: { type: "string" },
         payload_hash: { type: "string" },
+        payload: {},
         metadata: { type: "object" },
         mode: { type: "string", enum: ["enforce", "shadow"], description: "Optional. shadow records what policy would decide without blocking the side effect." },
       },
@@ -59,12 +60,13 @@ export const TOOLS = [
   },
   {
     name: "claim_action",
-    description: "Claim the single-use commit_token for a locked action. Auto-approved actions can be claimed immediately. After human approval, poll wait_for_approval or get_action_receipt until status is approved, then claim once. A second claim returns a conflict. Optional claim_ttl_seconds (integer 1 to 86400, default 300) sets how long the claim stays open before an uncommitted action moves to needs_reconciliation. Requires ONCERAIL_API_KEY.",
+    description: "Claim the single-use commit_token for a locked action. Auto-approved actions can be claimed immediately. After human approval, poll wait_for_approval or get_action_receipt until status is approved, then claim once. A second claim returns a conflict. Optional payload_hash from check. When omitted, the server loads the stored payload_hash for the action. A mismatch returns 409 payload_hash_mismatch. Optional claim_ttl_seconds (integer 1 to 86400, default 300) sets how long the claim stays open before an uncommitted action moves to needs_reconciliation. Requires ONCERAIL_API_KEY.",
     inputSchema: {
       type: "object",
       required: ["action_id"],
       properties: {
         action_id: { type: "string" },
+        payload_hash: { type: "string", description: "Optional. payload_hash returned by check_action. When omitted, the server loads the stored payload_hash for the action." },
         actor: { type: "string" },
         claim_ttl_seconds: { type: "integer", minimum: 1, maximum: 86400, description: "Optional. Seconds until a claimed action that is never committed moves to needs_reconciliation. Default 300." },
       },
@@ -75,7 +77,7 @@ export const TOOLS = [
     description: "Commit a locked action with the provider receipt after the side effect succeeds or fails. Requires the single-use commit_token and the canonical payload_hash from check. Returns the rollback_token used by rollback_action. Requires ONCERAIL_API_KEY.",
     inputSchema: {
       type: "object",
-      required: ["action_id", "commit_token", "outcome", "provider_receipt_id"],
+      required: ["action_id", "commit_token", "payload_hash", "outcome", "provider_receipt_id"],
       properties: {
         action_id: { type: "string" },
         commit_token: { type: "string" },
@@ -123,7 +125,7 @@ export const TOOLS = [
     description: "Resolve a needs_reconciliation action after checking the provider outcome. Requires ONCERAIL_APPROVER_KEY. resolution must be reconciled_succeeded, reconciled_failed, or reconciled_rolled_back; owner and provider_evidence record who resolved it and what the provider showed.",
     inputSchema: {
       type: "object",
-      required: ["action_id", "resolution"],
+      required: ["action_id", "resolution", "owner", "provider_evidence"],
       properties: {
         action_id: { type: "string" },
         owner: { type: "string" },
@@ -218,7 +220,14 @@ export function createServer(options = {}) {
       }
       case "claim_action": {
         const id = encodeURIComponent(String(args.action_id ?? ""));
-        const body = pick(args, ["actor", "claim_ttl_seconds"]);
+        let payloadHash = args.payload_hash;
+        if (payloadHash === undefined) {
+          const action = await api("GET", "/v1/actions/" + id);
+          if (!action.ok) return toolResult(action);
+          payloadHash = typeof action.data?.payload_hash === "string" ? action.data.payload_hash : undefined;
+          if (!payloadHash) throw new Error("OnceRail MCP claim_action: the stored action did not include a payload_hash.");
+        }
+        const body = { payload_hash: payloadHash, ...pick(args, ["actor", "claim_ttl_seconds"]) };
         return toolResult(await api("POST", `/v1/actions/${id}/claim`, Object.keys(body).length ? body : undefined));
       }
       case "commit_action": {

@@ -101,23 +101,24 @@ test("claim_action posts to /v1/actions/{id}/claim", async () => {
   assert.equal(res.result.structuredContent.status, "proceed");
   assert.equal(res.result.structuredContent.commit_token, "oct_claimed");
   assert.equal(res.result.structuredContent.payload_hash, "h9");
-  assert.deepEqual(m.calls.map((c) => [c.method, c.url]), [["POST", "https://oncerail.com/v1/actions/act%2F9/claim"]]);
+  assert.deepEqual(m.calls.map((c) => [c.method, c.url]), [["GET", "https://oncerail.com/v1/actions/act%2F9"], ["POST", "https://oncerail.com/v1/actions/act%2F9/claim"]]);
   assert.equal(m.calls[0].headers.authorization, "Bearer agent");
-  assert.equal(m.calls[0].body, undefined);
+  assert.equal(m.calls[1].headers.authorization, "Bearer agent");
+  assert.deepEqual(m.calls[1].body, { payload_hash: "h9" });
 
   const withActor = mockFetch(() => ({ body: { action_id: "act_9", status: "proceed", commit_token: "oct_claimed", payload_hash: "h9" } }));
   const s2 = createServer({ apiKey: "agent", fetch: withActor.fetch });
   await s2.handle({ jsonrpc: "2.0", id: 12, method: "tools/call", params: { name: "claim_action", arguments: { action_id: "act_9", actor: "billing-agent" } } });
-  assert.deepEqual(withActor.calls[0].body, { actor: "billing-agent" });
+  assert.deepEqual(withActor.calls[1].body, { payload_hash: "h9", actor: "billing-agent" });
 });
 
 test("claim_action returns a 409 conflict as an isError tool result", async () => {
-  const m = mockFetch(() => ({ status: 409, body: { error: "conflict", message: "commit token already claimed" } }));
+  const m = mockFetch(({ method }) => method === "GET" ? { body: { action_id: "act_9", payload_hash: "h9" } } : { status: 409, body: { error: "conflict", message: "commit token already claimed" } });
   const s = createServer({ apiKey: "agent", fetch: m.fetch });
   const res = await s.handle({ jsonrpc: "2.0", id: 13, method: "tools/call", params: { name: "claim_action", arguments: { action_id: "act_9" } } });
   assert.equal(res.result.isError, true);
   assert.equal(res.result.structuredContent.error, "conflict");
-  assert.equal(m.calls[0].url, "https://oncerail.com/v1/actions/act_9/claim");
+  assert.equal(m.calls[1].url, "https://oncerail.com/v1/actions/act_9/claim");
 });
 
 test("wait_for_approval treats live status approved as approved", async () => {
@@ -201,4 +202,23 @@ test("create_sandbox_workspace mints a workspace without sending an Authorizatio
   assert.deepEqual(m.calls.map((c) => [c.method, c.url]), [["POST", "https://oncerail.com/v1/sandbox/session"]]);
   assert.equal(m.calls[0].headers.authorization, undefined);
   if (prev !== undefined) process.env.ONCERAIL_API_KEY = prev;
+});
+
+test("claim_action forwards an explicit payload_hash without loading the action", async () => {
+  const m = mockFetch(() => ({ status: 409, body: { error: "payload_hash_mismatch" } }));
+  const s = createServer({ apiKey: "agent", fetch: m.fetch });
+  const res = await s.handle({ jsonrpc: "2.0", id: 30, method: "tools/call", params: { name: "claim_action", arguments: { action_id: "act_9", payload_hash: "wrong" } } });
+  assert.equal(res.result.isError, true);
+  assert.deepEqual(m.calls.map((c) => [c.method, c.url]), [["POST", "https://oncerail.com/v1/actions/act_9/claim"]]);
+  assert.deepEqual(m.calls[0].body, { payload_hash: "wrong" });
+});
+
+test("claim_action does not claim when the stored action or its hash cannot be loaded", async () => {
+  for (const out of [{ status: 404, body: { error: "not_found" } }, { body: { action_id: "act_9" } }]) {
+    const m = mockFetch(() => out);
+    const s = createServer({ apiKey: "agent", fetch: m.fetch });
+    const res = await s.handle({ jsonrpc: "2.0", id: 31, method: "tools/call", params: { name: "claim_action", arguments: { action_id: "act_9" } } });
+    assert.equal(res.result.isError, true);
+    assert.deepEqual(m.calls.map((c) => c.method), ["GET"]);
+  }
 });
