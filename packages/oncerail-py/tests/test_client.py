@@ -97,6 +97,8 @@ class RunOnceTests(unittest.TestCase):
     def test_proceed_executes_and_commits(self):
         def handler(c, calls):
             if c["url"].endswith("/check"):
+                return 200, {"status": "proceed", "action_id": "act_1", "payload_hash": "h1"}
+            if c["url"].endswith("/claim"):
                 return 200, {"status": "proceed", "action_id": "act_1", "commit_token": "oct_1", "payload_hash": "h1"}
             return 200, {"action_id": "act_1", "status": "committed", "rollback_token": "ort_1"}
         t = FakeTransport(handler)
@@ -114,7 +116,9 @@ class RunOnceTests(unittest.TestCase):
         self.assertTrue(out["executed"])
         self.assertEqual(out["provider_receipt_id"], "re_1")
         self.assertEqual(out["rollback_token"], "ort_1")
-        self.assertEqual(t.calls[1]["body"], {"commit_token": "oct_1", "payload_hash": "h1", "outcome": "succeeded", "provider_receipt_id": "re_1"})
+        self.assertEqual(t.calls[1]["url"].endswith("/claim"), True)
+        self.assertEqual(t.calls[1]["body"], {"payload_hash": "h1"})
+        self.assertEqual(t.calls[2]["body"], {"commit_token": "oct_1", "payload_hash": "h1", "outcome": "succeeded", "provider_receipt_id": "re_1"})
 
     def test_duplicate_does_not_execute(self):
         t = FakeTransport(lambda c, calls: (200, {"status": "duplicate", "action_id": "act_1", "provider_receipt_id": "re_1", "original_timestamp": "t", "action_status": "committed", "payload_hash": "h1"}))
@@ -173,7 +177,7 @@ class RunOnceTests(unittest.TestCase):
         claim_calls = [c for c in t.calls if c["url"].endswith("/claim")]
         self.assertEqual(len(claim_calls), 1)
         self.assertEqual(claim_calls[0]["method"], "POST")
-        self.assertIsNone(claim_calls[0]["body"])
+        self.assertEqual(claim_calls[0]["body"], {"payload_hash": "h9"})
         commit_calls = [c for c in t.calls if c["url"].endswith("/commit")]
         self.assertEqual(commit_calls[0]["body"]["commit_token"], "oct_claimed")
         self.assertEqual(commit_calls[0]["body"]["payload_hash"], "h9")
@@ -217,7 +221,11 @@ class RunOnceTests(unittest.TestCase):
         self.assertEqual(out["status"], "rejected")
 
     def test_fn_error_leaves_uncommitted(self):
-        t = FakeTransport(lambda c, calls: (200, {"status": "proceed", "action_id": "act_1", "commit_token": "oct_1", "payload_hash": "h1"}))
+        def handler(c, calls):
+            if c["url"].endswith("/claim"):
+                return 200, {"status": "proceed", "action_id": "act_1", "commit_token": "oct_1", "payload_hash": "h1"}
+            return 200, {"status": "proceed", "action_id": "act_1", "payload_hash": "h1"}
+        t = FakeTransport(handler)
         rail = OnceRail("k", transport=t)
 
         def fn(ctx):
@@ -225,11 +233,14 @@ class RunOnceTests(unittest.TestCase):
 
         with self.assertRaises(RuntimeError):
             rail.run_once(fn, **ACTION)
-        self.assertEqual(len(t.calls), 1)
+        self.assertEqual(len(t.calls), 2)
+        self.assertTrue(t.calls[1]["url"].endswith("/claim"))
 
     def test_fn_error_can_commit_failed(self):
         def handler(c, calls):
             if c["url"].endswith("/check"):
+                return 200, {"status": "proceed", "action_id": "act_1", "payload_hash": "h1"}
+            if c["url"].endswith("/claim"):
                 return 200, {"status": "proceed", "action_id": "act_1", "commit_token": "oct_1", "payload_hash": "h1"}
             return 200, {"action_id": "act_1", "status": "failed"}
         t = FakeTransport(handler)
@@ -240,8 +251,8 @@ class RunOnceTests(unittest.TestCase):
 
         with self.assertRaises(RuntimeError):
             rail.run_once(fn, commit_failure_on_error=lambda e: "err_card_declined", **ACTION)
-        self.assertEqual(t.calls[1]["body"]["outcome"], "failed")
-        self.assertEqual(t.calls[1]["body"]["provider_receipt_id"], "err_card_declined")
+        self.assertEqual(t.calls[2]["body"]["outcome"], "failed")
+        self.assertEqual(t.calls[2]["body"]["provider_receipt_id"], "err_card_declined")
 
 
 
@@ -258,7 +269,7 @@ class ClaimTests(unittest.TestCase):
 
         t = FakeTransport(handler)
         rail = OnceRailClient("agent_key", transport=t, workspace_id="ws_1")
-        claimed = rail.claim("act/9")
+        claimed = rail.claim("act/9", payload_hash="h9")
         self.assertEqual(claimed["status"], "proceed")
         self.assertEqual(claimed["commit_token"], "oct_claimed")
         self.assertEqual(claimed["payload_hash"], "h9")
@@ -266,13 +277,13 @@ class ClaimTests(unittest.TestCase):
         self.assertEqual(t.calls[0]["url"], "https://oncerail.com/v1/actions/act%2F9/claim")
         self.assertEqual(t.calls[0]["headers"]["Authorization"], "Bearer agent_key")
         self.assertEqual(t.calls[0]["headers"]["X-OnceRail-Workspace"], "ws_1")
-        self.assertIsNone(t.calls[0]["body"])
+        self.assertEqual(t.calls[0]["body"], {"payload_hash": "h9"})
 
     def test_sync_claim_conflict(self):
         t = FakeTransport(lambda c, calls: (409, {"error": "invalid_state", "message": "Action is not approved or the commit token was already claimed."}))
         rail = OnceRailClient("agent_key", transport=t)
         with self.assertRaises(OnceRailError) as ctx:
-            rail.claim("act_9")
+            rail.claim("act_9", payload_hash="h9")
         self.assertEqual(ctx.exception.status, 409)
         self.assertEqual(ctx.exception.code, "invalid_state")
 
@@ -283,13 +294,13 @@ class ClaimTests(unittest.TestCase):
             return 200, {"action_id": "act_9", "status": "proceed", "commit_token": "oct_claimed", "payload_hash": "h9", "expires_at": None}
 
         rail = AsyncOnceRailClient("agent_key", transport=FakeTransport(ok))
-        claimed = asyncio.run(rail.claim("act_9"))
+        claimed = asyncio.run(rail.claim("act_9", payload_hash="h9"))
         self.assertEqual(claimed["commit_token"], "oct_claimed")
         self.assertEqual(claimed["status"], "proceed")
 
         bad = AsyncOnceRailClient("agent_key", transport=FakeTransport(lambda c, calls: (409, {"error": "conflict", "message": "already claimed"})))
         with self.assertRaises(OnceRailError) as ctx:
-            asyncio.run(bad.claim("act_9"))
+            asyncio.run(bad.claim("act_9", payload_hash="h9"))
         self.assertEqual(ctx.exception.status, 409)
 
     def test_run_once_claims_approved_duplicate(self):
@@ -334,6 +345,8 @@ class ClaimTests(unittest.TestCase):
 
         def handler(c, calls):
             if c["url"].endswith("/check"):
+                return 200, {"status": "proceed", "action_id": "act_1", "payload_hash": "h1"}
+            if c["url"].endswith("/claim"):
                 return 200, {"status": "proceed", "action_id": "act_1", "commit_token": "oct_1", "payload_hash": "h1"}
             return 200, {"action_id": "act_1", "status": "committed", "rollback_token": "ort_1"}
 
