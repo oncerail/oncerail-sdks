@@ -30,13 +30,13 @@ test("claim sends claim_ttl_seconds only when claimTtlSeconds is set", async () 
     },
   }));
   const client = new OnceRail({ apiKey: "agent", fetch: m.fetch });
-  const plain = await client.claim("act/1");
+  const plain = await client.claim("act/1", { payloadHash: "h1" });
   assert.equal(plain.claim_expires_at, "2026-12-27T12:06:06.929Z");
   assert.equal(plain.receiptUrl, "https://oncerail.com/receipts/tok");
-  await client.claim("act/1", { claimTtlSeconds: 30 });
+  await client.claim("act/1", { payloadHash: "h1", claimTtlSeconds: 30 });
   assert.deepEqual(m.calls.map((c) => [c.method, c.url, c.body]), [
-    ["POST", "https://oncerail.com/v1/actions/act%2F1/claim", undefined],
-    ["POST", "https://oncerail.com/v1/actions/act%2F1/claim", { claim_ttl_seconds: 30 }],
+    ["POST", "https://oncerail.com/v1/actions/act%2F1/claim", { payload_hash: "h1" }],
+    ["POST", "https://oncerail.com/v1/actions/act%2F1/claim", { payload_hash: "h1", claim_ttl_seconds: 30 }],
   ]);
   assert.equal(m.calls[1].headers.authorization, "Bearer agent");
 });

@@ -99,7 +99,8 @@ test("HTTP errors become OnceRailError with status and code", async () => {
 
 test("runOnce proceed executes fn once and commits the receipt", async () => {
   const m = mockFetch(({ url }) => {
-    if (url.endsWith("/check")) return { body: { status: "proceed", action_id: "act_1", commit_token: "oct_1", payload_hash: "h1" } };
+    if (url.endsWith("/check")) return { body: { status: "proceed", action_id: "act_1", payload_hash: "h1" } };
+    if (url.endsWith("/claim")) return { body: { status: "proceed", action_id: "act_1", commit_token: "oct_1", payload_hash: "h1" } };
     return { body: { action_id: "act_1", status: "committed", provider_receipt_id: "re_1", rollback_token: "ort_1" } };
   });
   const client = new OnceRail({ apiKey: "k", fetch: m.fetch });
@@ -115,8 +116,10 @@ test("runOnce proceed executes fn once and commits the receipt", async () => {
   assert.equal(out.executed, true);
   assert.equal(out.providerReceiptId, "re_1");
   assert.equal(out.rollbackToken, "ort_1");
-  assert.equal(m.calls[1].url, "https://oncerail.com/v1/actions/act_1/commit");
-  assert.deepEqual(m.calls[1].body, { commit_token: "oct_1", payload_hash: "h1", outcome: "succeeded", provider_receipt_id: "re_1" });
+  assert.equal(m.calls[1].url, "https://oncerail.com/v1/actions/act_1/claim");
+  assert.deepEqual(m.calls[1].body, { payload_hash: "h1" });
+  assert.equal(m.calls[2].url, "https://oncerail.com/v1/actions/act_1/commit");
+  assert.deepEqual(m.calls[2].body, { commit_token: "oct_1", payload_hash: "h1", outcome: "succeeded", provider_receipt_id: "re_1" });
 });
 
 test("runOnce duplicate does not execute fn", async () => {
@@ -180,7 +183,7 @@ test("runOnce waits until approved, claims the commit token, then commits", asyn
   const claimCall = m.calls.find((c) => c.url.endsWith("/claim"));
   assert.equal(claimCall.method, "POST");
   assert.equal(claimCall.url, "https://oncerail.com/v1/actions/act_9/claim");
-  assert.equal(claimCall.body, undefined);
+  assert.deepEqual(claimCall.body, { payload_hash: "h9" });
   const commitCall = m.calls.find((c) => c.url.endsWith("/commit"));
   assert.equal(commitCall.body.commit_token, "oct_claimed");
   assert.equal(commitCall.body.payload_hash, "h9");
@@ -240,20 +243,25 @@ test("runOnce reports rejected approvals without executing", async () => {
 });
 
 test("runOnce rethrows side-effect errors and leaves the action uncommitted by default", async () => {
-  const m = mockFetch(() => ({ body: { status: "proceed", action_id: "act_1", commit_token: "oct_1", payload_hash: "h1" } }));
+  const m = mockFetch(({ url }) => url.endsWith("/claim")
+    ? { body: { status: "proceed", action_id: "act_1", commit_token: "oct_1", payload_hash: "h1" } }
+    : { body: { status: "proceed", action_id: "act_1", payload_hash: "h1" } });
   const client = new OnceRail({ apiKey: "k", fetch: m.fetch });
   await assert.rejects(() => client.runOnce(input, () => { throw new Error("stripe timeout"); }), /stripe timeout/);
-  assert.equal(m.calls.length, 1);
+  assert.equal(m.calls.length, 2);
+  assert.equal(m.calls[1].url.endsWith("/claim"), true);
 });
 
 test("runOnce can commit outcome failed when the side effect throws", async () => {
   const m = mockFetch(({ url }) => url.endsWith("/check")
-    ? { body: { status: "proceed", action_id: "act_1", commit_token: "oct_1", payload_hash: "h1" } }
-    : { body: { action_id: "act_1", status: "failed" } });
+    ? { body: { status: "proceed", action_id: "act_1", payload_hash: "h1" } }
+    : url.endsWith("/claim")
+      ? { body: { status: "proceed", action_id: "act_1", commit_token: "oct_1", payload_hash: "h1" } }
+      : { body: { action_id: "act_1", status: "failed" } });
   const client = new OnceRail({ apiKey: "k", fetch: m.fetch });
   await assert.rejects(() => client.runOnce(input, () => { throw new Error("card_declined"); }, { commitFailureOnError: () => "err_card_declined" }), /card_declined/);
-  assert.equal(m.calls[1].body.outcome, "failed");
-  assert.equal(m.calls[1].body.provider_receipt_id, "err_card_declined");
+  assert.equal(m.calls[2].body.outcome, "failed");
+  assert.equal(m.calls[2].body.provider_receipt_id, "err_card_declined");
 });
 
 test("constructor requires an api key", () => {
@@ -268,7 +276,7 @@ test("claim posts to /v1/actions/{id}/claim and returns the single-use token", a
     body: { action_id: "act/9", status: "proceed", commit_token: "oct_claimed", payload_hash: "h9", expires_at: "2026-12-25T22:00:00.000Z" },
   }));
   const client = new OnceRail({ apiKey: "agent_key", fetch: m.fetch, workspaceId: "ws_1" });
-  const claimed = await client.claim("act/9");
+  const claimed = await client.claim("act/9", { payloadHash: "h9" });
   assert.equal(claimed.status, "proceed");
   assert.equal(claimed.commit_token, "oct_claimed");
   assert.equal(claimed.payload_hash, "h9");
@@ -278,14 +286,14 @@ test("claim posts to /v1/actions/{id}/claim and returns the single-use token", a
   assert.equal(m.calls[0].url, "https://oncerail.com/v1/actions/act%2F9/claim");
   assert.equal(m.calls[0].headers.authorization, "Bearer agent_key");
   assert.equal(m.calls[0].headers["x-oncerail-workspace"], "ws_1");
-  assert.equal(m.calls[0].body, undefined);
+  assert.deepEqual(m.calls[0].body, { payload_hash: "h9" });
 });
 
 test("claim surfaces HTTP 409 when the action is not approved or already claimed", async () => {
   const m = mockFetch(() => ({ status: 409, body: { error: "invalid_state", message: "Action is not approved or the commit token was already claimed." } }));
   const client = new OnceRail({ apiKey: "agent_key", fetch: m.fetch });
   await assert.rejects(
-    () => client.claim("act_9"),
+    () => client.claim("act_9", { payloadHash: "h9" }),
     (err) => {
       assert.ok(err instanceof OnceRailError);
       assert.equal(err.status, 409);

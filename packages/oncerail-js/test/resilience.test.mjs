@@ -102,7 +102,7 @@ test("fail_open does not bypass 5xx on commit, claim or other non-check calls", 
   const m = recordingFetch(() => jsonResponse(502, { message: "bad gateway" }));
   const c = new OnceRail({ apiKey: "k", fetch: m.fetch, onUnavailable: "fail_open", onWarning });
   await assert.rejects(() => c.commit("act_1", { commitToken: "t", payloadHash: "h", outcome: "succeeded", providerReceiptId: "r" }), (err) => err.status === 502);
-  await assert.rejects(() => c.claim("act_1"), (err) => err.status === 502);
+  await assert.rejects(() => c.claim("act_1", { payloadHash: "h" }), (err) => err.status === 502);
 });
 
 test("runOnce with fail_open runs the side effect unrecorded when the ledger is down", async () => {
@@ -146,8 +146,8 @@ test("shadow mode allows execution when the server returns shadow_allowed withou
   assert.equal(out.shadow, true);
   assert.equal(out.commit, null);
   assert.equal(out.receiptUrl, "https://oncerail.com/receipts/tok_s");
-  assert.equal(m.calls.length, 1);
   assert.equal(m.calls[0].body.mode, "shadow");
+  assert.equal(m.calls.some((call) => call.url.endsWith("/claim")), true);
 });
 
 test("shadow mode executes even if the server reports the would-be denied or awaiting_approval status with shadow: true", async () => {
@@ -191,7 +191,9 @@ test("enforce mode still blocks denied and awaiting_approval", async () => {
 
 test("receipt_url from the API is exposed as receipt_url and receiptUrl", async () => {
   const m = recordingFetch(({ url }) => url.endsWith("/check")
-    ? jsonResponse(200, { status: "proceed", action_id: "act_r", commit_token: "oct_r", payload_hash: "h", receipt_url: "https://oncerail.com/receipts/tok_r" })
+    ? jsonResponse(200, { status: "proceed", action_id: "act_r", payload_hash: "h", receipt_url: "https://oncerail.com/receipts/tok_r" })
+    : url.endsWith("/claim")
+      ? jsonResponse(200, { status: "proceed", action_id: "act_r", commit_token: "oct_r", payload_hash: "h" })
     : url.endsWith("/commit")
       ? jsonResponse(200, { action_id: "act_r", status: "committed", receipt_url: "https://oncerail.com/receipts/tok_r" })
       : jsonResponse(200, { action_id: "act_r", status: "committed", receipt_url: "https://oncerail.com/receipts/tok_r", audit_events: [] }));
