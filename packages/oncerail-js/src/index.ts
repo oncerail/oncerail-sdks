@@ -25,7 +25,7 @@ export function assertSecureBaseUrl(baseUrl: string): string {
     `OnceRail: insecure baseUrl ${JSON.stringify(baseUrl)}. Use https:// so the API key is not sent in cleartext (http:// is allowed only for localhost, 127.0.0.1 or [::1]).`,
   );
 }
-export const VERSION = "0.1.0";
+export const VERSION = "0.1.2";
 
 /** Allowlisted metadata. Unknown keys are dropped by the server and listed in `dropped_metadata_keys`. */
 export interface Metadata {
@@ -203,6 +203,8 @@ export interface ClaimResponse extends ReceiptLink {
 }
 
 export interface ClaimOptions {
+  /** Canonical payload_hash returned by check. When omitted, the client loads the stored hash from GET /v1/actions/{id}. A mismatch returns 409 payload_hash_mismatch. */
+  payloadHash?: string;
   /**
    * Optional claim TTL in seconds, sent as claim_ttl_seconds.
    * The live API accepts an integer from 1 to 86400. Default claim TTL is 300 seconds.
@@ -643,8 +645,17 @@ export class OnceRail {
    * Returns { action_id, status: "proceed", commit_token, payload_hash, expires_at }.
    * HTTP 409 if the action is not approved, or if the token was already claimed.
    */
-  claim(actionId: string, options: ClaimOptions = {}): Promise<ClaimResponse> {
-    const body = options.claimTtlSeconds === undefined ? undefined : { claim_ttl_seconds: options.claimTtlSeconds };
+  async claim(actionId: string, options: ClaimOptions = {}): Promise<ClaimResponse> {
+    let payloadHash = options.payloadHash;
+    if (!payloadHash) {
+      const action = await this.getAction(actionId);
+      payloadHash = typeof action.payload_hash === "string" ? action.payload_hash : undefined;
+    }
+    if (!payloadHash) throw new Error("OnceRail.claim: the stored action did not include a payload_hash.");
+    const body = stripUndefined({
+      payload_hash: payloadHash,
+      claim_ttl_seconds: options.claimTtlSeconds,
+    });
     return this.request<ClaimResponse>("POST", `/v1/actions/${encodeURIComponent(actionId)}/claim`, body);
   }
 
@@ -766,7 +777,19 @@ export class OnceRail {
     }
 
     if (check.status === "proceed") {
-      return this.execute(check.action_id, check.commit_token, check.payload_hash, check, fn, options);
+      return this.claimAndExecute(
+        check.action_id,
+        check.payload_hash,
+        check,
+        fn,
+        options,
+        {
+          executed: false,
+          actionId: check.action_id,
+          payloadHash: check.payload_hash,
+          check,
+        },
+      );
     }
 
     if (check.status === "shadow_allowed") {
@@ -879,7 +902,7 @@ export class OnceRail {
     }
     let claimed: ClaimResponse;
     try {
-      claimed = await this.claim(actionId);
+      claimed = await this.claim(actionId, { payloadHash });
     } catch (error) {
       if (error instanceof OnceRailError && error.status === 409) {
         return {
@@ -913,6 +936,17 @@ export class OnceRail {
     options: RunOnceOptions,
   ): Promise<RunOnceExecuted<T>> {
     const c = check as CheckResponse & { commit_token?: string };
+    if (!(typeof c.commit_token === "string" && c.commit_token) && c.action_id && c.payload_hash) {
+      try {
+        const claimed = await this.claim(c.action_id, { payloadHash: c.payload_hash });
+        if (claimed?.commit_token) {
+          c.commit_token = claimed.commit_token;
+          c.payload_hash = claimed.payload_hash ?? c.payload_hash;
+        }
+      } catch {
+        // Shadow mode still runs the callback if the claim is not granted.
+      }
+    }
     if (typeof c.commit_token === "string" && c.commit_token) {
       const executed = await this.execute(c.action_id, c.commit_token, c.payload_hash, check, fn, options);
       return { ...executed, shadow: true, check };
