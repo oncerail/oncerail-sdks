@@ -33,12 +33,12 @@ class ReconciliationTests(unittest.TestCase):
             "claim_expires_at": "2026-12-27T12:06:06.929Z",
         }))
         rail = OnceRail("agent", transport=t)
-        plain = rail.claim("act/1")
+        plain = rail.claim("act/1", payload_hash="h1")
         self.assertEqual(plain["claim_expires_at"], "2026-12-27T12:06:06.929Z")
-        rail.claim("act/1", claim_ttl_seconds=30)
+        rail.claim("act/1", claim_ttl_seconds=30, payload_hash="h1")
         self.assertEqual(t.calls[0]["url"], "https://oncerail.com/v1/actions/act%2F1/claim")
-        self.assertIsNone(t.calls[0]["body"])
-        self.assertEqual(t.calls[1]["body"], {"claim_ttl_seconds": 30})
+        self.assertEqual(t.calls[0]["body"], {"payload_hash": "h1"})
+        self.assertEqual(t.calls[1]["body"], {"payload_hash": "h1", "claim_ttl_seconds": 30})
         self.assertEqual(t.calls[1]["headers"]["Authorization"], "Bearer agent")
 
     def test_list_reconciliation_uses_approver_key(self):
@@ -89,14 +89,14 @@ class ReconciliationTests(unittest.TestCase):
         rail = AsyncOnceRailClient("agent", transport=t)
 
         async def run():
-            await rail.claim("act_1", claim_ttl_seconds=5)
+            await rail.claim("act_1", claim_ttl_seconds=5, payload_hash="h1")
             with self.assertRaises(ValueError):
                 await rail.list_reconciliation()
             await rail.list_reconciliation("approver")
             await rail.reconcile("act_1", "reconciled_rolled_back", approver_key="approver", owner="ops")
 
         asyncio.run(run())
-        self.assertEqual(t.calls[0]["body"], {"claim_ttl_seconds": 5})
+        self.assertEqual(t.calls[0]["body"], {"payload_hash": "h1", "claim_ttl_seconds": 5})
         self.assertEqual(t.calls[1]["url"], "https://oncerail.com/v1/reconciliation")
         self.assertEqual(t.calls[1]["headers"]["Authorization"], "Bearer approver")
         self.assertEqual(t.calls[2]["body"], {"owner": "ops", "resolution": "reconciled_rolled_back"})

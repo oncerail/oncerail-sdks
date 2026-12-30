@@ -116,7 +116,7 @@ class ResilienceTests(unittest.TestCase):
         with self.assertRaises(OnceRailUnavailableError):
             rail.commit("act_1", "t", "h", "succeeded", "r")
         with self.assertRaises(OnceRailUnavailableError):
-            rail.claim("act_1")
+            rail.claim("act_1", payload_hash="h")
 
     def test_run_once_fail_open_runs_side_effect_unrecorded(self):
         t = Transport(respond(500, {"message": "boom"}))
@@ -158,8 +158,8 @@ class ResilienceTests(unittest.TestCase):
         self.assertTrue(out["shadow"])
         self.assertIsNone(out["commit"])
         self.assertEqual(out["receipt_url"], "https://oncerail.com/receipts/tok_s")
-        self.assertEqual(len(t.calls), 1)
         self.assertEqual(t.calls[0]["body"]["mode"], "shadow")
+        self.assertTrue(any(call["url"].endswith("/claim") for call in t.calls))
 
     def test_shadow_executes_when_server_reports_would_be_denied_with_shadow_flag(self):
         for status in ("denied", "awaiting_approval"):
@@ -202,7 +202,9 @@ class ResilienceTests(unittest.TestCase):
         def handler(url):
             if url.endswith("/commit"):
                 return 200, {"action_id": "a", "status": "committed", "receipt_url": "https://oncerail.com/receipts/tok"}
-            return 200, {"status": "proceed", "action_id": "a", "commit_token": "t", "payload_hash": "h",
+            if url.endswith("/claim"):
+                return 200, {"status": "proceed", "action_id": "a", "commit_token": "t", "payload_hash": "h"}
+            return 200, {"status": "proceed", "action_id": "a", "payload_hash": "h",
                          "receipt_url": "https://oncerail.com/receipts/tok"}
         rail = OnceRail("k", transport=Transport(handler))
         check = rail.check(**ACTION)
