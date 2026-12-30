@@ -14,7 +14,9 @@ Zero runtime dependencies. Uses native `fetch` (Node 18+, Deno, Bun, modern brow
 ## Install
 
 ```bash
-npm install @oncerail/sdk
+# npm package @oncerail/sdk is not published yet.
+npm install https://oncerail.com/sdk/oncerail-sdk-0.1.2.tgz
+# Source for both clients: https://oncerail.com/sdk/oncerail-sdks-src-0.1.2.tar.gz
 ```
 
 Get an agent key and a separate approver key from the no-signup sandbox at [https://oncerail.com](https://oncerail.com) or from [https://oncerail.com/workspace](https://oncerail.com/workspace).
@@ -97,7 +99,7 @@ if (claimed.status === "proceed") {
 }
 ```
 
-`claim(actionId)` calls `POST /v1/actions/{id}/claim` with the agent key. A second claim, or a claim before approval, returns HTTP 409.
+`claim(actionId)` calls `POST /v1/actions/{id}/claim` with the agent key. When `payloadHash` is omitted, the client loads the stored `payload_hash` from `GET /v1/actions/{id}` and sends it. A second claim, or a claim before approval, returns HTTP 409.
 
 `runOnce` does this claim for you. If it waited and the action is `approved`, or a later check returns `duplicate` for an approved action that has not been claimed, it calls `claim` and then runs the callback and commits. If the claim returns 409 (already claimed, or not claimable), the callback is not run and the result status is `duplicate`.
 
@@ -155,9 +157,10 @@ const check = await rail.check({
 });
 
 if (check.status === "proceed") {
+  const claimed = await rail.claim(check.action_id, { payloadHash: check.payload_hash });
   const refund = await stripe.refunds.create({ charge: "ch_123", amount: 2500 });
   const committed = await rail.commit(check.action_id, {
-    commitToken: check.commit_token,
+    commitToken: claimed.commit_token,
     payloadHash: check.payload_hash,
     outcome: "succeeded",
     providerReceiptId: refund.id,
