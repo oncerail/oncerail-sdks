@@ -14,7 +14,9 @@ Zero runtime dependencies. Uses `urllib.request` and `json`. Python 3.8+.
 ## Install
 
 ```bash
-pip install oncerail
+# PyPI package oncerail is not published yet.
+pip install https://oncerail.com/sdk/oncerail-0.1.2.tar.gz
+# Source for both clients: https://oncerail.com/sdk/oncerail-sdks-src-0.1.2.tar.gz
 ```
 
 Get an agent key and a separate approver key from the no-signup sandbox at [https://oncerail.com](https://oncerail.com) or from [https://oncerail.com/workspace](https://oncerail.com/workspace).
@@ -84,7 +86,7 @@ rail.commit(
 )
 ```
 
-`claim(action_id)` calls `POST /v1/actions/{id}/claim`. A second claim, or a claim before approval, returns HTTP 409.
+`claim(action_id)` calls `POST /v1/actions/{id}/claim`. When `payload_hash` is omitted, the client loads the stored hash from `GET /v1/actions/{id}` and sends it. A second claim, or a claim before approval, returns HTTP 409.
 
 `run_once` claims for you. If it waited and the action is `approved`, or a later check returns `duplicate` for an approved action that has not been claimed, it calls `claim`, runs `fn`, and commits. If claim returns 409, `fn` is not run and the result status is `duplicate`.
 

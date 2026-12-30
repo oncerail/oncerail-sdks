@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "oncerail"
-version = "0.1.0"
+version = "0.1.2"
 description = "Python client for OnceRail, the action ledger for AI agents: idempotency locks, human approval gates, verified provider receipts, and rollback."
 readme = "README.md"
 license = { text = "MIT" }
